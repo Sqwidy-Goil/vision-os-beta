@@ -41,6 +41,7 @@ button { -webkit-tap-highlight-color: transparent; }
 #dom-layer { position: absolute; inset: 0; z-index: 4; pointer-events: none; overflow: hidden; }
 #dom-layer iframe { position: absolute; left: 0; top: 0; border: 0; background: #fff; pointer-events: auto; transform-origin: 0 0; }
 .vignette { position: absolute; inset: 0; z-index: 2; pointer-events: none; background: radial-gradient(circle at center, transparent 52%, rgba(0, 0, 0, 0.34) 100%); }
+body.camera-environment .vignette { display: none; }
 
 .glass {
   background:

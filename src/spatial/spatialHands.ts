@@ -1,202 +1,352 @@
 import {
+  Bone,
   Color,
-  CylinderGeometry,
-  DoubleSide,
-  DynamicDrawUsage,
+  DirectionalLight,
   Group,
-  InstancedMesh,
+  HemisphereLight,
   Matrix4,
-  MeshBasicMaterial,
+  MeshStandardMaterial,
+  Object3D,
   Quaternion,
-  SphereGeometry,
+  SkinnedMesh,
   Vector3,
 } from 'three';
-import type { HandVisualPoint } from '../types';
-import { mapCameraLandmarkToViewport, type CameraDimensions } from '../tracking/handMapping';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { getHandColor } from '../core/theme';
+import type { HandColorId, HandVisualPoint } from '../types';
+import { mapCameraLandmarkToViewport, type CameraDimensions, type CameraFit } from '../tracking/handMapping';
 
-const HAND_CONNECTIONS: Array<[number, number]> = [
-  [0, 1], [1, 2], [2, 3], [3, 4],
-  [0, 5], [5, 6], [6, 7], [7, 8],
-  [5, 9], [9, 10], [10, 11], [11, 12],
-  [9, 13], [13, 14], [14, 15], [15, 16],
-  [13, 17], [17, 18], [18, 19], [19, 20],
-  [0, 17],
+export interface SpatialHandObservation {
+  id: number;
+  handedness?: string;
+  landmarks: HandVisualPoint[];
+  pinching?: boolean;
+}
+
+export interface SpatialHandFrame {
+  hands: SpatialHandObservation[];
+}
+
+interface RestBone {
+  position: Vector3;
+  quaternion: Quaternion;
+  worldPosition: Vector3;
+  worldQuaternion: Quaternion;
+}
+
+interface FingerRig {
+  bones: Bone[];
+  rest: RestBone[];
+  landmarks: [number, number, number, number];
+  distalLength: number;
+}
+
+interface HandRig {
+  anchor: Group;
+  model: Group;
+  hand: Bone;
+  handQuaternion: Quaternion;
+  fingers: FingerRig[];
+  material: MeshStandardMaterial;
+}
+
+const FINGERS: ReadonlyArray<{ name: string; landmarks: [number, number, number, number] }> = [
+  { name: 'thumb', landmarks: [1, 2, 3, 4] },
+  { name: 'index', landmarks: [5, 6, 7, 8] },
+  { name: 'middle', landmarks: [9, 10, 11, 12] },
+  { name: 'ring', landmarks: [13, 14, 15, 16] },
+  { name: 'pinky', landmarks: [17, 18, 19, 20] },
 ];
 
-interface SpatialHandFrame {
-  landmarks: HandVisualPoint[];
-  secondaryLandmarks?: HandVisualPoint[];
-  arms: HandVisualPoint[];
-  pinching: boolean;
+const HAND_DISTANCE = 1.8;
+const UP = new Vector3(0, 1, 0);
+
+function palmBasis(points: ReadonlyArray<Vector3 | null | undefined>): Quaternion | null {
+  const wrist = points[0];
+  const index = points[5];
+  const pinky = points[17];
+  const middle = points[9];
+  if (!wrist || !index || !pinky || !middle) return null;
+  const y = middle.clone().sub(wrist);
+  const x = pinky.clone().sub(index);
+  if (y.lengthSq() < 1e-10 || x.lengthSq() < 1e-10) return null;
+  y.normalize();
+  x.addScaledVector(y, -x.dot(y)).normalize();
+  const z = new Vector3().crossVectors(x, y);
+  if (z.lengthSq() < 1e-10) return null;
+  z.normalize();
+  return new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(x, y, z));
+}
+
+function restBone(bone: Bone): RestBone {
+  const position = bone.getWorldPosition(new Vector3());
+  const worldQuaternion = bone.getWorldQuaternion(new Quaternion());
+  return {
+    position: bone.position.clone(),
+    quaternion: bone.quaternion.clone(),
+    worldPosition: position,
+    worldQuaternion,
+  };
 }
 
 export class SpatialHands {
   readonly group = new Group();
-  private readonly bones: InstancedMesh;
-  private readonly joints: InstancedMesh;
-  private readonly armBones: InstancedMesh;
-  private readonly palms: InstancedMesh;
-  private readonly handMaterial: MeshBasicMaterial;
-  private readonly armMaterial: MeshBasicMaterial;
-  private readonly jointMaterial: MeshBasicMaterial;
-  private readonly palmMaterial: MeshBasicMaterial;
-  private readonly matrix = new Matrix4();
-  private readonly midpoint = new Vector3();
-  private readonly direction = new Vector3();
-  private readonly quaternion = new Quaternion();
-  private readonly scale = new Vector3();
-  private readonly up = new Vector3(0, 1, 0);
+  readonly ready: Promise<void>;
+  private readonly loader = new GLTFLoader();
+  private readonly handRigs: HandRig[] = [];
+  private readonly lighting = new Group();
+  private source: Group | null = null;
+  private restWrist = new Vector3();
+  private restBasis = new Quaternion();
+  private restPalmWidth = 1;
+  private restPalmLength = 1;
+  private color: HandColorId = 'beige';
+  private disposed = false;
 
-  constructor() {
-    this.handMaterial = this.material('#75e7ff', 0.88);
-    this.armMaterial = this.material('#efb28f', 0.46);
-    this.jointMaterial = this.material('#f4fcff', 0.96);
-    this.palmMaterial = this.material('#f5c29b', 0.17);
-    this.bones = new InstancedMesh(new CylinderGeometry(0.009, 0.009, 1, 7), this.handMaterial, 48);
-    this.joints = new InstancedMesh(new SphereGeometry(0.018, 8, 6), this.jointMaterial, 44);
-    this.armBones = new InstancedMesh(new CylinderGeometry(0.024, 0.032, 1, 9), this.armMaterial, 10);
-    this.palms = new InstancedMesh(new SphereGeometry(0.075, 10, 8), this.palmMaterial, 2);
-    this.palms.instanceMatrix.setUsage(DynamicDrawUsage);
-    for (const mesh of [this.bones, this.joints, this.armBones, this.palms]) {
-      mesh.instanceMatrix.setUsage(DynamicDrawUsage);
-      mesh.frustumCulled = false;
-      mesh.renderOrder = 4_000_000;
-      mesh.count = 0;
-      this.group.add(mesh);
-    }
+  constructor(modelUrl = `${import.meta.env.BASE_URL}models/hand-cc0.glb`, onError?: (message: string) => void) {
+    const hemisphere = new HemisphereLight(0xffffff, 0x6d4b3c, 1.8);
+    const key = new DirectionalLight(0xfff1e6, 2.2);
+    key.position.set(-2, 3, 4);
+    const target = new Object3D();
+    key.target = target;
+    this.lighting.add(hemisphere, key, target);
+    this.group.add(this.lighting);
     this.group.visible = false;
+    this.ready = this.loader.loadAsync(modelUrl).then((gltf) => {
+      if (this.disposed) return;
+      this.source = gltf.scene;
+      this.prepareTemplate(gltf.scene);
+      for (let index = 0; index < 2; index += 1) this.handRigs.push(this.createHandRig(index));
+      this.setColor(this.color);
+    }).catch((error: unknown) => {
+      this.group.visible = false;
+      onError?.(`The detailed hand model could not load: ${error instanceof Error ? error.message : 'unknown model error'}.`);
+    });
   }
 
   hide(): void {
     this.group.visible = false;
   }
 
+  setColor(id: HandColorId): void {
+    this.color = id;
+    const definition = getHandColor(id);
+    for (const rig of this.handRigs) {
+      rig.material.color.set(definition.color);
+      rig.material.emissive.set(definition.color).multiplyScalar(0.07);
+    }
+  }
+
   update(
     frame: SpatialHandFrame | null,
     cameraQuaternion: Quaternion,
+    cameraPosition: Vector3,
     viewport: { width: number; height: number },
     camera: CameraDimensions,
     fov: number,
-    eye: 'left' | 'right' | null = null,
+    fit: CameraFit = 'cover',
+    screenAngle = 0,
+    mirror = true,
   ): void {
-    if (!frame || (!frame.landmarks.length && !frame.arms.length)) {
+    if (!frame?.hands.length || !this.handRigs.length) {
       this.hide();
       return;
     }
-    const distance = 1.8;
-    const planeHeight = 2 * Math.tan(fov * Math.PI / 360) * distance;
+    const planeHeight = 2 * Math.tan(fov * Math.PI / 360) * HAND_DISTANCE;
     const planeWidth = planeHeight * viewport.width / Math.max(1, viewport.height);
-    const mappingViewport = eye ? { width: viewport.width * 2, height: viewport.height } : viewport;
-    const project = (point: HandVisualPoint): Vector3 | null => {
-      if ((point.visibility ?? 1) < 0.2) return null;
-      const mapped = mapCameraLandmarkToViewport(point, camera, mappingViewport);
-      if (!mapped) return null;
-      if (eye === 'right') mapped.x -= viewport.width;
-      const relativeDepth = Math.max(-0.16, Math.min(0.16, (point.z ?? 0) * 0.28));
-      return new Vector3(
-        (mapped.x / Math.max(1, viewport.width) - 0.5) * planeWidth,
-        (0.5 - mapped.y / Math.max(1, viewport.height)) * planeHeight,
-        -distance + relativeDepth,
-      );
-    };
-
-    this.group.visible = true;
-    this.group.position.set(0, 0, -distance).applyQuaternion(cameraQuaternion);
-    this.group.quaternion.copy(cameraQuaternion);
-    this.group.updateMatrixWorld();
-
-    let boneCount = 0;
-    let jointCount = 0;
-    let palmCount = 0;
-    this.handMaterial.color.set(frame.pinching ? '#7cf5c8' : '#75e7ff');
-    for (const landmarks of [frame.landmarks, frame.secondaryLandmarks ?? []]) {
-      const points = landmarks.map(project);
-      for (const [from, to] of HAND_CONNECTIONS) {
-        const start = points[from];
-        const end = points[to];
-        if (!start || !end || boneCount >= this.bones.instanceMatrix.count) continue;
-        this.setBone(this.bones, boneCount++, start, end, 1);
+    let visibleHands = 0;
+    for (const observation of frame.hands.slice(0, 2)) {
+      const rig = this.handRigs[visibleHands];
+      const points = observation.landmarks.map((point) => {
+        if ((point.visibility ?? 1) < 0.2) return null;
+        const mapped = mapCameraLandmarkToViewport(point, camera, viewport, fit, screenAngle, mirror);
+        if (!mapped) return null;
+        const depth = Math.max(-0.14, Math.min(0.14, (point.z ?? 0) * 0.35));
+        return new Vector3(
+          (mapped.x / Math.max(1, viewport.width) - 0.5) * planeWidth,
+          (0.5 - mapped.y / Math.max(1, viewport.height)) * planeHeight,
+          -HAND_DISTANCE + depth,
+        );
+      });
+      const targetBasis = palmBasis(points);
+      const wrist = points[0];
+      if (!targetBasis || !wrist) {
+        rig.anchor.visible = false;
+        continue;
       }
-      for (const point of points) {
-        if (!point || jointCount >= this.joints.instanceMatrix.count) continue;
-        this.matrix.makeTranslation(point.x, point.y, point.z);
-        this.joints.setMatrixAt(jointCount++, this.matrix);
+      const index = points[5];
+      const pinky = points[17];
+      const middle = points[9];
+      if (!index || !pinky || !middle) {
+        rig.anchor.visible = false;
+        continue;
       }
-      const palmPoints = [0, 1, 5, 9, 13, 17].map((index) => points[index]).filter((point): point is Vector3 => Boolean(point));
-      if (palmPoints.length >= 3 && palmCount < this.palms.instanceMatrix.count) {
-        const center = palmPoints.reduce((sum, point) => sum.add(point), new Vector3()).multiplyScalar(1 / palmPoints.length);
-        this.matrix.compose(center, new Quaternion(), new Vector3(1.15, 1.35, 0.32));
-        this.palms.setMatrixAt(palmCount++, this.matrix);
-      }
+      const widthScale = index.distanceTo(pinky) / this.restPalmWidth;
+      const lengthScale = wrist.distanceTo(middle) / this.restPalmLength;
+      const scale = Math.max(0.08, Math.min(2.2, (widthScale + lengthScale) * 0.5));
+      const palmOrientation = targetBasis.clone().multiply(this.restBasis.clone().invert());
+      rig.anchor.visible = true;
+      rig.anchor.position.copy(wrist).applyQuaternion(cameraQuaternion).add(cameraPosition);
+      rig.anchor.quaternion.copy(cameraQuaternion).multiply(palmOrientation);
+      rig.anchor.scale.setScalar(scale);
+      const inverseOrientation = palmOrientation.clone().invert();
+      const modelPoints = points.map((point) => point
+        ? point.clone()
+          .sub(wrist)
+          .applyQuaternion(inverseOrientation)
+          .applyQuaternion(rig.handQuaternion.clone().invert())
+          .divideScalar(scale)
+        : null);
+      this.poseFingers(rig, modelPoints);
+      rig.model.updateMatrixWorld(true);
+      visibleHands += 1;
     }
-
-    let armCount = 0;
-    const projectedArms = frame.arms.map(project);
-    for (const [shoulderIndex, elbowIndex, wristIndex] of [[11, 13, 15], [12, 14, 16]] as const) {
-      const shoulder = projectedArms[shoulderIndex];
-      const wrist = projectedArms[wristIndex];
-      const elbow = projectedArms[elbowIndex];
-      if (!shoulder || !wrist) continue;
-      if (elbow) {
-        if (armCount < this.armBones.instanceMatrix.count) this.setBone(this.armBones, armCount++, shoulder, elbow, 1.2);
-        if (armCount < this.armBones.instanceMatrix.count) this.setBone(this.armBones, armCount++, elbow, wrist, 1.2);
-      } else if (armCount < this.armBones.instanceMatrix.count) {
-        this.setBone(this.armBones, armCount++, shoulder, wrist, 1.2);
-      }
-    }
-
-    for (const landmarks of [frame.landmarks, frame.secondaryLandmarks ?? []]) {
-      if (!landmarks.length) continue;
-      const wristPoint = landmarks[0];
-      const knucklePoint = landmarks[9] ?? landmarks[5];
-      if (!wristPoint || !knucklePoint) continue;
-      const wrist = project(wristPoint);
-      const knuckle = project(knucklePoint);
-      if (!wrist || !knuckle) continue;
-      const trackedWrist = projectedArms.some((point, index) =>
-        (index === 15 || index === 16)
-        && point
-        && point.distanceToSquared(wrist) < 0.45);
-      if (trackedWrist || armCount >= this.armBones.instanceMatrix.count) continue;
-      const length = Math.max(0.01, wrist.distanceTo(knuckle));
-      const end = wrist.clone().add(wrist.clone().sub(knuckle).normalize().multiplyScalar(length * 4.8));
-      this.setBone(this.armBones, armCount++, wrist, end, 1.35);
-    }
-
-    for (const [mesh, count] of [[this.bones, boneCount], [this.joints, jointCount], [this.armBones, armCount], [this.palms, palmCount]] as const) {
-      mesh.count = count;
-      mesh.instanceMatrix.needsUpdate = true;
-    }
+    for (let index = visibleHands; index < this.handRigs.length; index += 1) this.handRigs[index].anchor.visible = false;
+    this.group.visible = visibleHands > 0;
+    this.lighting.position.copy(cameraPosition);
+    this.lighting.quaternion.copy(cameraQuaternion);
   }
 
   destroy(): void {
-    for (const mesh of [this.bones, this.joints, this.armBones, this.palms]) {
-      mesh.geometry.dispose();
-      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      materials.forEach((material) => material.dispose());
+    this.disposed = true;
+    const geometries = new Set<SkinnedMesh['geometry']>();
+    for (const rig of this.handRigs) {
+      rig.model.traverse((object) => {
+        if (object instanceof SkinnedMesh) geometries.add(object.geometry);
+      });
+      rig.material.dispose();
+      rig.anchor.removeFromParent();
     }
+    if (this.source) this.source.traverse((object) => {
+      if (object instanceof SkinnedMesh) geometries.add(object.geometry);
+    });
+    geometries.forEach((geometry) => geometry.dispose());
     this.group.removeFromParent();
   }
 
-  private material(color: string, opacity: number): MeshBasicMaterial {
-    return new MeshBasicMaterial({
-      color: new Color(color),
-      transparent: true,
-      opacity,
-      depthTest: false,
-      depthWrite: false,
-      side: DoubleSide,
-      toneMapped: false,
-    });
+  private prepareTemplate(source: Group): void {
+    source.updateMatrixWorld(true);
+    const hand = source.getObjectByName('hand');
+    const forearm = source.getObjectByName('forearm');
+    if (!(hand instanceof Bone) || !(forearm instanceof Bone)) throw new Error('The hand model has no compatible wrist rig.');
+    const positions = new Map<number, Vector3>();
+    for (const [index, name] of [[0, 'hand'], [5, 'index_01'], [9, 'middle_01'], [17, 'pinky_01']] as const) {
+      const bone = source.getObjectByName(name);
+      if (!(bone instanceof Bone)) throw new Error(`The hand model is missing ${name}.`);
+      positions.set(index, bone.getWorldPosition(new Vector3()));
+    }
+    const palmPoints: Vector3[] = [];
+    palmPoints[0] = positions.get(0)!;
+    palmPoints[5] = positions.get(5)!;
+    palmPoints[9] = positions.get(9)!;
+    palmPoints[17] = positions.get(17)!;
+    this.restWrist.copy(palmPoints[0]);
+    this.restPalmWidth = palmPoints[5].distanceTo(palmPoints[17]);
+    this.restPalmLength = palmPoints[0].distanceTo(palmPoints[9]);
+    const basis = palmBasis(palmPoints);
+    if (!basis || this.restPalmWidth < 0.001 || this.restPalmLength < 0.001) throw new Error('The hand model has an invalid palm rig.');
+    this.restBasis.copy(basis);
   }
 
-  private setBone(mesh: InstancedMesh, index: number, start: Vector3, end: Vector3, radius: number): void {
-    this.direction.subVectors(end, start);
-    const length = Math.max(0.0001, this.direction.length());
-    this.midpoint.addVectors(start, end).multiplyScalar(0.5);
-    this.quaternion.setFromUnitVectors(this.up, this.direction.normalize());
-    this.scale.set(radius, length, radius);
-    this.matrix.compose(this.midpoint, this.quaternion, this.scale);
-    mesh.setMatrixAt(index, this.matrix);
+  private createHandRig(index: number): HandRig {
+    if (!this.source) throw new Error('The hand model is not loaded.');
+    const model = cloneSkeleton(this.source) as Group;
+    const anchor = new Group();
+    anchor.name = `hand-slot-${index}`;
+    model.position.copy(this.restWrist).multiplyScalar(-1);
+    anchor.add(model);
+    this.group.add(anchor);
+    const hand = model.getObjectByName('hand');
+    const forearm = model.getObjectByName('forearm');
+    if (!(hand instanceof Bone) || !(forearm instanceof Bone)) throw new Error('The cloned hand model has no compatible wrist rig.');
+    const handQuaternion = hand.getWorldQuaternion(new Quaternion());
+    const color = getHandColor(this.color).color;
+    const material = new MeshStandardMaterial({
+      color: new Color(color),
+      roughness: 0.72,
+      metalness: 0,
+      emissive: new Color(color).multiplyScalar(0.07),
+      emissiveIntensity: 0.7,
+    });
+    model.traverse((object) => {
+      if (object instanceof SkinnedMesh) {
+        object.material = material;
+        object.frustumCulled = false;
+        object.renderOrder = 10;
+      }
+    });
+    const fingers = FINGERS.map((finger): FingerRig => {
+      const bones: Bone[] = [];
+      const rest: RestBone[] = [];
+      for (let segment = 1; segment <= 3; segment += 1) {
+        const bone = model.getObjectByName(`${finger.name}_0${segment}`);
+        if (!(bone instanceof Bone)) throw new Error(`The hand model is missing ${finger.name}_0${segment}.`);
+        bones.push(bone);
+        rest.push(restBone(bone));
+      }
+      return { bones, rest, landmarks: finger.landmarks, distalLength: this.measureDistalLength(model, bones[2]) };
+    });
+    anchor.visible = false;
+    return { anchor, model, hand, handQuaternion, fingers, material };
+  }
+
+  private measureDistalLength(model: Group, bone: Bone): number {
+    model.updateMatrixWorld(true);
+    const origin = bone.getWorldPosition(new Vector3());
+    const direction = UP.clone().applyQuaternion(bone.getWorldQuaternion(new Quaternion())).normalize();
+    let length = 0;
+    model.traverse((object) => {
+      if (!(object instanceof SkinnedMesh)) return;
+      const boneIndex = object.skeleton.bones.indexOf(bone);
+      if (boneIndex < 0) return;
+      const position = object.geometry.getAttribute('position');
+      const skinIndex = object.geometry.getAttribute('skinIndex');
+      const skinWeight = object.geometry.getAttribute('skinWeight');
+      const vertex = new Vector3();
+      for (let index = 0; index < position.count; index += 1) {
+        let influence = 0;
+        for (let slot = 0; slot < 4; slot += 1) {
+          if (skinIndex.getComponent(index, slot) === boneIndex) influence = Math.max(influence, skinWeight.getComponent(index, slot));
+        }
+        if (influence < 0.15) continue;
+        vertex.fromBufferAttribute(position, index).applyMatrix4(object.matrixWorld);
+        length = Math.max(length, vertex.sub(origin).dot(direction));
+      }
+    });
+    return Math.max(length, 0.001);
+  }
+
+  private poseFingers(rig: HandRig, points: Array<Vector3 | null>): void {
+    const handInverse = rig.handQuaternion.clone().invert();
+    for (const finger of rig.fingers) {
+      finger.bones.forEach((bone, index) => {
+        bone.scale.set(1, 1, 1);
+        if (index > 0) bone.position.copy(finger.rest[index].position);
+      });
+      const targets = finger.landmarks.map((index) => points[index]);
+      if (targets.some((point) => !point)) continue;
+      const typedTargets = targets as Vector3[];
+      finger.bones[0].position.copy(typedTargets[0]);
+      let parentWorld = new Quaternion();
+      for (let segment = 0; segment < finger.bones.length; segment += 1) {
+        const direction = typedTargets[segment + 1].clone().sub(typedTargets[segment]);
+        const distance = direction.length();
+        if (distance < 1e-6) continue;
+        direction.normalize();
+        const rest = finger.rest[segment];
+        const restWorld = rest.worldQuaternion.clone().premultiply(handInverse);
+        const restDirection = UP.clone().applyQuaternion(restWorld).normalize();
+        const swing = new Quaternion().setFromUnitVectors(restDirection, direction);
+        const desiredWorld = swing.multiply(restWorld);
+        finger.bones[segment].quaternion.copy(parentWorld.clone().invert().multiply(desiredWorld));
+        if (segment < finger.bones.length - 1) {
+          finger.bones[segment + 1].position.copy(finger.rest[segment + 1].position).normalize().multiplyScalar(distance);
+        } else {
+          finger.bones[segment].scale.y = distance / finger.distalLength;
+        }
+        parentWorld = desiredWorld;
+      }
+    }
   }
 }

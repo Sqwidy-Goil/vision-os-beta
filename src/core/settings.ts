@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, type AppSettings, type EnvironmentId, type InterfacePaletteId, type KeyboardLayout, type QualityMode, type SpatialMode, type TaskbarMode, type WindowPoseState } from '../types';
+import { DEFAULT_SETTINGS, type AppSettings, type EnvironmentId, type HandColorId, type InterfacePaletteId, type KeyboardLayout, type QualityMode, type SpatialMode, type TaskbarMode, type WindowPoseState } from '../types';
 
 const SETTINGS_KEY = 'vision.settings.v1';
 const WINDOWS_KEY = 'vision.windows.v1';
@@ -8,6 +8,7 @@ const SPATIAL_MODES: SpatialMode[] = ['off', 'economy', 'camera', 'full'];
 const KEYBOARD_LAYOUTS: KeyboardLayout[] = ['azerty', 'qwerty'];
 const TASKBAR_MODES: TaskbarMode[] = ['follow', 'world'];
 const INTERFACE_PALETTES: InterfacePaletteId[] = ['glacier', 'lagoon', 'sunset', 'orchid', 'citrus', 'graphite'];
+const HAND_COLORS: HandColorId[] = ['beige', 'light', 'tan', 'brown', 'dark', 'porcelain'];
 
 function environmentId(value: unknown): EnvironmentId {
   if (BUILTIN_ENVIRONMENTS.includes(value as EnvironmentId)) return value as EnvironmentId;
@@ -64,6 +65,7 @@ export function sanitizeSettings(value: unknown): AppSettings {
     defaultWindowScale: finite(settings.defaultWindowScale, DEFAULT_SETTINGS.defaultWindowScale, 0.7, 1.3),
     environmentExposure: finite(settings.environmentExposure, DEFAULT_SETTINGS.environmentExposure, 0.6, 1.6),
     handSmoothing: finite(settings.handSmoothing, DEFAULT_SETTINGS.handSmoothing, 0, 0.75),
+    handColor: HAND_COLORS.includes(settings.handColor as HandColorId) ? settings.handColor as HandColorId : DEFAULT_SETTINGS.handColor,
     dwellTime: finite(settings.dwellTime, DEFAULT_SETTINGS.dwellTime, 0.4, 1.6),
     spatialMode: SPATIAL_MODES.includes(settings.spatialMode as SpatialMode) ? settings.spatialMode as SpatialMode : DEFAULT_SETTINGS.spatialMode,
     showEnvironmentMap: settings.showEnvironmentMap === true,

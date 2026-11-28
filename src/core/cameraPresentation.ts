@@ -1,0 +1,83 @@
+export interface CameraDimensions {
+  width: number;
+  height: number;
+}
+
+export interface NormalizedPoint {
+  x: number;
+  y: number;
+}
+
+export interface ViewportPoint {
+  x: number;
+  y: number;
+}
+
+export type CameraFit = 'cover' | 'contain';
+
+export interface CameraPresentation {
+  angle: number;
+  screenAngle: number;
+  scale: number;
+  renderedWidth: number;
+  renderedHeight: number;
+  offsetX: number;
+  offsetY: number;
+}
+
+export function normalizeScreenAngle(angle: number): number {
+  if (!Number.isFinite(angle)) return 0;
+  return ((angle % 360) + 360) % 360;
+}
+
+export function currentScreenAngle(): number {
+  return normalizeScreenAngle(globalThis.screen?.orientation?.angle ?? 0);
+}
+
+export function calculateCameraPresentation(
+  camera: CameraDimensions,
+  viewport: CameraDimensions,
+  fit: CameraFit = 'cover',
+  screenAngle = 0,
+): CameraPresentation | null {
+  if (![camera.width, camera.height, viewport.width, viewport.height].every((value) => Number.isFinite(value) && value > 0)) return null;
+  const normalizedAngle = normalizeScreenAngle(screenAngle);
+  const angle = normalizedAngle * Math.PI / 180;
+  const cosine = normalizedAngle === 0 ? 1 : Math.cos(angle);
+  const sine = normalizedAngle === 0 ? 0 : Math.sin(angle);
+  const orientedWidth = Math.abs(cosine) * camera.width + Math.abs(sine) * camera.height;
+  const orientedHeight = Math.abs(sine) * camera.width + Math.abs(cosine) * camera.height;
+  const scale = fit === 'contain'
+    ? Math.min(viewport.width / orientedWidth, viewport.height / orientedHeight)
+    : Math.max(viewport.width / orientedWidth, viewport.height / orientedHeight);
+  const renderedWidth = orientedWidth * scale;
+  const renderedHeight = orientedHeight * scale;
+  return {
+    angle,
+    screenAngle: normalizedAngle,
+    scale,
+    renderedWidth,
+    renderedHeight,
+    offsetX: (viewport.width - renderedWidth) / 2,
+    offsetY: (viewport.height - renderedHeight) / 2,
+  };
+}
+
+export function projectCameraPoint(
+  point: NormalizedPoint,
+  presentation: CameraPresentation,
+  mirror = true,
+): ViewportPoint | null {
+  if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
+  const cosine = Math.cos(presentation.angle);
+  const sine = Math.sin(presentation.angle);
+  const centeredX = point.x - 0.5;
+  const centeredY = point.y - 0.5;
+  const orientedX = presentation.screenAngle === 0 ? point.x : cosine * centeredX + sine * centeredY + 0.5;
+  const orientedY = presentation.screenAngle === 0 ? point.y : -sine * centeredX + cosine * centeredY + 0.5;
+  const mapped = {
+    x: (mirror ? 1 - orientedX : orientedX) * presentation.renderedWidth + presentation.offsetX,
+    y: orientedY * presentation.renderedHeight + presentation.offsetY,
+  };
+  return Number.isFinite(mapped.x) && Number.isFinite(mapped.y) ? mapped : null;
+}

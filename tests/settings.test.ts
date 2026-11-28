@@ -57,6 +57,12 @@ describe('settings validation', () => {
     expect(sanitizeSettings({ palette: 'neon' }).palette).toBe(DEFAULT_SETTINGS.palette);
   });
 
+  it('defaults to beige and accepts only known hand colors', () => {
+    expect(DEFAULT_SETTINGS.handColor).toBe('beige');
+    expect(sanitizeSettings({ handColor: 'brown' }).handColor).toBe('brown');
+    expect(sanitizeSettings({ handColor: 'blue' }).handColor).toBe('beige');
+  });
+
   it('migrates removed procedural environments to a real panorama', () => {
     for (const environment of ['aurora', 'studio', 'cyber', 'void']) {
       expect(sanitizeSettings({ environment }).environment).toBe(DEFAULT_SETTINGS.environment);

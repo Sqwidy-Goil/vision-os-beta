@@ -1,7 +1,7 @@
 import type { ApplicationContext, ApplicationInstance, EnvironmentId, ScanRecord, StoredFile, WindowState } from '../types';
 import { deleteEnvironmentFile, deletePanorama, getPanoramaUrl, importPanorama, listCustomEnvironments } from '../core/environments';
 import { storage } from '../core/storage';
-import { getInterfacePalette, INTERFACE_PALETTES } from '../core/theme';
+import { getHandColor, getInterfacePalette, HAND_COLORS, INTERFACE_PALETTES } from '../core/theme';
 import { drawEmptyState, ellipsis, fillRoundedRect, roundedRect } from '../spatial/canvasUi';
 import { WINDOW_CHROME_HEIGHT } from '../spatial/canvasUi';
 import { actionAt, drawButton, formatBytes, type CanvasAction } from './ui';
@@ -375,6 +375,10 @@ export function createSettingsApp(context: ApplicationContext): ApplicationInsta
         { label: 'Default window anchoring', value: settings.headLockDefault ? 'Head-locked' : 'World-locked', action: () => context.updateSettings({ headLockDefault: !settings.headLockDefault }) },
         { label: 'Environment exposure', value: settings.environmentExposure.toFixed(2), action: () => context.updateSettings({ environmentExposure: settings.environmentExposure >= 1.6 ? 0.6 : settings.environmentExposure + 0.1 }) },
         { label: 'Hand smoothing', value: settings.handSmoothing.toFixed(2), action: () => context.updateSettings({ handSmoothing: settings.handSmoothing >= 0.75 ? 0 : settings.handSmoothing + 0.15 }) },
+        { label: 'Hand color', value: getHandColor(settings.handColor).name, action: () => {
+          const index = HAND_COLORS.findIndex((color) => color.id === settings.handColor);
+          context.updateSettings({ handColor: HAND_COLORS[(index + 1) % HAND_COLORS.length].id });
+        } },
         { label: 'Hand activation delay', value: `${settings.dwellTime.toFixed(1)} s`, action: () => context.updateSettings({ dwellTime: settings.dwellTime >= 1.6 ? 0.4 : settings.dwellTime + 0.1 }) },
         { label: 'Cardboard eye separation', value: `${settings.ipd} mm`, action: () => context.updateSettings({ ipd: settings.ipd >= 78 ? 52 : settings.ipd + 2 }) },
         { label: 'Virtual screen distance', value: `${settings.vrDistance.toFixed(1)} m`, action: () => context.updateSettings({ vrDistance: settings.vrDistance >= 11 ? 3.5 : settings.vrDistance + 0.5 }) },
@@ -422,7 +426,7 @@ export function createSettingsApp(context: ApplicationContext): ApplicationInsta
 const ENVIRONMENTS: Array<{ id: EnvironmentId; name: string; detail: string; colors: [string, string]; image?: string }> = [
   { id: 'venice', name: 'Venice 360', detail: 'Panoramic canal and waterfront.', colors: ['#42535e', '#e7f5ff'], image: `${import.meta.env.BASE_URL}environments/venice-360.jpg` },
   { id: 'loft', name: 'Loft 360', detail: 'Immersive living room.', colors: ['#55534f', '#f4e9db'], image: `${import.meta.env.BASE_URL}environments/loft-360.jpg` },
-  { id: 'camera', name: 'Camera passthrough', detail: 'Mirrored live rear-camera space.', colors: ['#3a4449', '#d9fff2'] },
+  { id: 'camera', name: 'Camera passthrough', detail: 'Unmirrored live rear-camera space.', colors: ['#3a4449', '#d9fff2'] },
 ];
 
 type EnvironmentEntry = {

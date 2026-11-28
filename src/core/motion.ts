@@ -1,4 +1,5 @@
 import { Euler, MathUtils, Quaternion, Vector3 } from 'three';
+import { currentScreenAngle } from './cameraPresentation';
 
 type PermissionState = 'granted' | 'denied' | 'prompt' | 'unsupported';
 
@@ -23,18 +24,27 @@ export interface MotionEnableOptions {
 }
 
 const SCREEN_TRANSFORM = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), -Math.PI / 2);
+const SCREEN_AXIS = new Vector3(0, 0, 1);
 
 export class MotionController {
   private deviceQuaternion = new Quaternion();
+  private baseDeviceQuaternion = new Quaternion();
   private relativeQuaternion = new Quaternion();
   private calibration = new Quaternion();
   private screenQuaternion = new Quaternion();
+  private nextScreenQuaternion = new Quaternion();
+  private screenDeltaQuaternion = new Quaternion();
+  private gyroFrameQuaternion = new Quaternion();
+  private gyroVector = new Vector3();
   private euler = new Euler();
   private listening = false;
   private gyroListening = false;
+  private screenListening = false;
   private hasReading = false;
+  private screenAngle = Number.NaN;
   private latestGyro: GyroSample | null = null;
   private lastGyroTimestamp: number | null = null;
+  private gyroPermissionRequest: Promise<string | null> | null = null;
   private onGyro: ((sample: GyroSample) => void) | undefined;
 
   enabled = false;
@@ -65,42 +75,28 @@ export class MotionController {
   }
 
   async enable(options: MotionEnableOptions = {}): Promise<boolean> {
+    const orientationRequest = this.enabled ? Promise.resolve(true) : this.requestOrientationPermission();
+    const gyroRequest = options.gyro && !this.gyroListening
+      ? this.requestGyroPermission()
+      : Promise.resolve<string | null>(null);
+
+    const [orientationGranted, gyroIssue] = await Promise.all([orientationRequest, gyroRequest]);
+    if (!orientationGranted) return false;
     if (!this.enabled) {
-      if (!this.available) {
-        this.permission = 'unsupported';
-        this.onStatus('Motion sensors are unavailable. Touch-look remains active.', true);
-        return false;
-      }
-      try {
-        const constructor = DeviceOrientationEvent as unknown as MotionEventWithPermission;
-        if (typeof constructor.requestPermission === 'function') {
-          const result = await constructor.requestPermission();
-          this.permission = result;
-          if (result !== 'granted') {
-            this.onStatus('Motion access was not granted. Touch-look remains active.', true);
-            return false;
-          }
-        } else {
-          this.permission = 'granted';
-        }
-        this.enabled = true;
-        this.hasReading = false;
-        this.calibration.identity();
-        globalThis.addEventListener('deviceorientation', this.handleOrientation, true);
-        this.listening = true;
-      } catch (error) {
-        this.permission = 'denied';
-        this.onStatus(error instanceof Error ? error.message : 'Motion access failed.', true);
-        return false;
-      }
+      this.enabled = true;
+      this.hasReading = false;
+      this.screenAngle = Number.NaN;
+      this.calibration.identity();
+      this.screenQuaternion.identity();
+      globalThis.addEventListener('deviceorientation', this.handleOrientation, true);
+      globalThis.addEventListener('orientationchange', this.handleScreenChange, true);
+      globalThis.screen?.orientation?.addEventListener?.('change', this.handleScreenChange);
+      this.listening = true;
+      this.screenListening = true;
     }
 
-    let gyroIssue: string | null = null;
-    if (options.gyro && !this.gyroListening) {
-      gyroIssue = await this.startGyro();
-    } else if (!options.gyro) {
-      this.stopGyro();
-    }
+    if (options.gyro && gyroIssue === null) this.startGyroListening();
+    else if (!options.gyro) this.stopGyro();
     this.onGyro = options.onGyro;
     if (gyroIssue) {
       this.onStatus(`Motion enabled; ${gyroIssue}`, true);
@@ -113,13 +109,55 @@ export class MotionController {
   disable(): void {
     this.enabled = false;
     if (this.listening) globalThis.removeEventListener('deviceorientation', this.handleOrientation, true);
+    if (this.screenListening) {
+      globalThis.removeEventListener('orientationchange', this.handleScreenChange, true);
+      globalThis.screen?.orientation?.removeEventListener?.('change', this.handleScreenChange);
+    }
     this.listening = false;
+    this.screenListening = false;
     this.stopGyro();
     this.hasReading = false;
     this.onStatus('Touch-look enabled.');
   }
 
-  private async startGyro(): Promise<string | null> {
+  private async requestOrientationPermission(): Promise<boolean> {
+    if (!this.available) {
+      this.permission = 'unsupported';
+      this.onStatus('Motion sensors are unavailable. Touch-look remains active.', true);
+      return false;
+    }
+    try {
+      const constructor = DeviceOrientationEvent as unknown as MotionEventWithPermission;
+      if (typeof constructor.requestPermission === 'function') {
+        const result = await constructor.requestPermission();
+        this.permission = result;
+        if (result !== 'granted') {
+          this.onStatus('Motion access was not granted. Touch-look remains active.', true);
+          return false;
+        }
+      } else {
+        this.permission = 'granted';
+      }
+      return true;
+    } catch (error) {
+      this.permission = 'denied';
+      this.onStatus(error instanceof Error ? error.message : 'Motion access failed.', true);
+      return false;
+    }
+  }
+
+  private requestGyroPermission(): Promise<string | null> {
+    if (this.gyroPermissionRequest) return this.gyroPermissionRequest;
+    const request = this.requestGyroPermissionOnce();
+    this.gyroPermissionRequest = request;
+    const clear = (): void => {
+      if (this.gyroPermissionRequest === request) this.gyroPermissionRequest = null;
+    };
+    void request.then(clear, clear);
+    return request;
+  }
+
+  private async requestGyroPermissionOnce(): Promise<string | null> {
     if (!this.gyroAvailable) {
       this.gyroPermission = 'unsupported';
       return 'gyro samples are unavailable.';
@@ -133,15 +171,19 @@ export class MotionController {
       } else {
         this.gyroPermission = 'granted';
       }
-      globalThis.addEventListener('devicemotion', this.handleMotion, true);
-      this.gyroListening = true;
-      this.latestGyro = null;
-      this.lastGyroTimestamp = null;
       return null;
     } catch (error) {
       this.gyroPermission = 'denied';
       return error instanceof Error ? `gyro access failed: ${error.message}` : 'gyro access failed.';
     }
+  }
+
+  private startGyroListening(): void {
+    if (this.gyroListening) return;
+    globalThis.addEventListener('devicemotion', this.handleMotion, true);
+    this.gyroListening = true;
+    this.latestGyro = null;
+    this.lastGyroTimestamp = null;
   }
 
   private stopGyro(): void {
@@ -178,11 +220,32 @@ export class MotionController {
     const z = MathUtils.degToRad(rate.alpha ?? Number.NaN);
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
     if (this.lastGyroTimestamp !== null && timestamp <= this.lastGyroTimestamp) return;
+    this.applyScreenOrientation(currentScreenAngle());
+    this.gyroFrameQuaternion.copy(this.calibration).multiply(this.screenQuaternion).multiply(SCREEN_TRANSFORM);
+    this.gyroVector.set(x, y, z).applyQuaternion(this.gyroFrameQuaternion);
     this.lastGyroTimestamp = timestamp;
-    const sample: GyroSample = { timestamp, angularVelocity: { x, y, z } };
+    const sample: GyroSample = {
+      timestamp,
+      angularVelocity: { x: this.gyroVector.x, y: this.gyroVector.y, z: this.gyroVector.z },
+    };
     this.latestGyro = sample;
     this.onGyro?.(sample);
   };
+
+  private handleScreenChange = (): void => {
+    this.applyScreenOrientation(currentScreenAngle());
+  };
+
+  private applyScreenOrientation(angle: number): void {
+    const next = this.nextScreenQuaternion.setFromAxisAngle(SCREEN_AXIS, -MathUtils.degToRad(angle));
+    const changed = !Number.isFinite(this.screenAngle) || Math.abs(angle - this.screenAngle) > 0.01;
+    if (changed && this.hasReading) {
+      this.calibration.multiply(this.screenQuaternion).multiply(this.screenDeltaQuaternion.copy(next).invert()).normalize();
+    }
+    this.screenAngle = angle;
+    this.screenQuaternion.copy(next);
+    this.deviceQuaternion.copy(this.baseDeviceQuaternion).premultiply(this.screenQuaternion).normalize();
+  }
 
   private handleOrientation = (event: DeviceOrientationEvent): void => {
     if (event.alpha == null && event.beta == null && event.gamma == null) return;
@@ -190,10 +253,8 @@ export class MotionController {
     const beta = MathUtils.degToRad(event.beta ?? 0);
     const gamma = MathUtils.degToRad(event.gamma ?? 0);
     this.euler.set(beta, alpha, -gamma, 'YXZ');
-    this.deviceQuaternion.setFromEuler(this.euler).multiply(SCREEN_TRANSFORM);
-    const screenAngle = MathUtils.degToRad(screen.orientation?.angle ?? 0);
-    this.screenQuaternion.setFromAxisAngle(new Vector3(0, 0, 1), -screenAngle);
-    this.deviceQuaternion.premultiply(this.screenQuaternion).normalize();
+    this.baseDeviceQuaternion.setFromEuler(this.euler).multiply(SCREEN_TRANSFORM);
+    this.applyScreenOrientation(currentScreenAngle());
     if (!this.hasReading) {
       this.calibration.copy(this.deviceQuaternion).invert();
       this.hasReading = true;

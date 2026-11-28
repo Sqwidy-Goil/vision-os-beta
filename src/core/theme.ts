@@ -1,4 +1,4 @@
-import type { InterfacePaletteId } from '../types';
+import type { HandColorId, InterfacePaletteId } from '../types';
 
 export interface InterfacePaletteDefinition {
   id: InterfacePaletteId;
@@ -19,6 +19,25 @@ export const INTERFACE_PALETTES: readonly InterfacePaletteDefinition[] = [
   { id: 'citrus', name: 'Citrus', accent: '#ffe08a', secondary: '#78f0a8', background: '#151208', backgroundMid: '#211c0d', backgroundDeep: '#080602', backgroundGlow: '#40351a' },
   { id: 'graphite', name: 'Graphite', accent: '#d7dce2', secondary: '#9fc5ff', background: '#0d0f12', backgroundMid: '#14171b', backgroundDeep: '#050607', backgroundGlow: '#292d33' },
 ];
+
+export interface HandColorDefinition {
+  id: HandColorId;
+  name: string;
+  color: string;
+}
+
+export const HAND_COLORS: readonly HandColorDefinition[] = [
+  { id: 'beige', name: 'Beige', color: '#d8a17f' },
+  { id: 'light', name: 'Light', color: '#f0c7aa' },
+  { id: 'tan', name: 'Tan', color: '#b97850' },
+  { id: 'brown', name: 'Brown', color: '#7d4b33' },
+  { id: 'dark', name: 'Dark', color: '#452b22' },
+  { id: 'porcelain', name: 'Porcelain', color: '#e8d8ce' },
+];
+
+export function getHandColor(id: HandColorId): HandColorDefinition {
+  return HAND_COLORS.find((color) => color.id === id) ?? HAND_COLORS[0];
+}
 
 export function getInterfacePalette(id: InterfacePaletteId): InterfacePaletteDefinition {
   return INTERFACE_PALETTES.find((palette) => palette.id === id) ?? INTERFACE_PALETTES[0];

@@ -1,25 +1,128 @@
 import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
 import type { NormalizedLandmark } from '@mediapipe/tasks-vision';
+import { applyPinchHysteresis } from './handMapping';
+
+export type Handedness = 'Left' | 'Right' | 'Unknown';
+
+export interface HandObservation {
+  id: number;
+  handedness: Handedness;
+  landmarks: NormalizedLandmark[];
+  pinchDistance: number | null;
+  pinching: boolean;
+}
 
 export interface HandTrackingResult {
+  hands: HandObservation[];
   landmarks: NormalizedLandmark[][];
   pinchDistances: Array<number | null>;
   pinchDistance: number | null;
   pinching: boolean;
 }
 
+interface TrackedHand {
+  id: number;
+  handedness: Handedness;
+  wrist: NormalizedLandmark;
+  pinching: boolean;
+}
+
 const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+const PINCH_ENTER_DISTANCE = 0.05;
+const PINCH_RELEASE_DISTANCE = 0.09;
+
+function emptyResult(): HandTrackingResult {
+  return { hands: [], landmarks: [], pinchDistances: [], pinchDistance: null, pinching: false };
+}
+
+function handednessOf(value: string | undefined): Handedness {
+  return value === 'Left' || value === 'Right' ? value : 'Unknown';
+}
+
+export function measurePinchDistance(hand: NormalizedLandmark[], sourceWidth: number, sourceHeight: number): number | null {
+  const thumb = hand[4];
+  const index = hand[8];
+  if (!thumb || !index || sourceWidth <= 0 || sourceHeight <= 0) return null;
+  const distance = Math.hypot(
+    (thumb.x - index.x) * sourceWidth,
+    (thumb.y - index.y) * sourceHeight,
+    (thumb.z - index.z) * sourceWidth * 0.35,
+  );
+  return Number.isFinite(distance) ? distance / sourceWidth : null;
+}
+
+export class HandObservationTracker {
+  private tracked: TrackedHand[] = [];
+  private nextId = 1;
+
+  update(
+    landmarks: NormalizedLandmark[][],
+    handednesses: Array<Array<{ categoryName?: string }>>,
+    sourceWidth: number,
+    sourceHeight: number,
+  ): HandObservation[] {
+    const candidates: Array<{ current: number; previous: number; score: number }> = [];
+    const aspect = sourceWidth / Math.max(1, sourceHeight);
+    landmarks.forEach((hand, current) => {
+      const wrist = hand[0];
+      if (!wrist) return;
+      this.tracked.forEach((previous, index) => {
+        const distance = Math.hypot((wrist.x - previous.wrist.x) * aspect, wrist.y - previous.wrist.y);
+        const handedness = handednessOf(handednesses[current]?.[0]?.categoryName);
+        const handednessPenalty = handedness === previous.handedness ? 0 : 0.65;
+        candidates.push({ current, previous: index, score: distance + handednessPenalty });
+      });
+    });
+    candidates.sort((a, b) => a.score - b.score);
+    const matchedCurrent = new Set<number>();
+    const matchedPrevious = new Set<number>();
+    const matches = new Map<number, TrackedHand>();
+    for (const candidate of candidates) {
+      if (candidate.score > 0.45 || matchedCurrent.has(candidate.current) || matchedPrevious.has(candidate.previous)) continue;
+      const previous = this.tracked[candidate.previous];
+      matches.set(candidate.current, previous);
+      matchedCurrent.add(candidate.current);
+      matchedPrevious.add(candidate.previous);
+    }
+
+    const next: TrackedHand[] = [];
+    const observations: HandObservation[] = [];
+    landmarks.forEach((hand, index) => {
+      const wrist = hand[0];
+      if (!wrist) return;
+      const handedness = handednessOf(handednesses[index]?.[0]?.categoryName);
+      const tracked = matches.get(index) ?? { id: this.nextId++, handedness, wrist, pinching: false };
+      const pinchDistance = measurePinchDistance(hand, sourceWidth, sourceHeight);
+      const pinching = applyPinchHysteresis(pinchDistance, tracked.pinching, PINCH_ENTER_DISTANCE, PINCH_RELEASE_DISTANCE);
+      tracked.handedness = handedness;
+      tracked.wrist = { ...wrist };
+      tracked.pinching = pinching;
+      next.push(tracked);
+      observations.push({ id: tracked.id, handedness, landmarks: hand, pinchDistance, pinching });
+    });
+    this.tracked = next;
+    return observations;
+  }
+
+  reset(): void {
+    this.tracked = [];
+    this.nextId = 1;
+  }
+}
 
 export class HandTracker {
   private landmarker: HandLandmarker | null = null;
   private loading: Promise<void> | null = null;
   private loadingGeneration = 0;
   private lastVideoTime = -1;
+  private lastDetectionTime = -Infinity;
+  private lastInferenceTimestamp = -Infinity;
+  private minDetectionInterval = 80;
   private generation = 0;
   private disposed = false;
-  private pinching = false;
+  private readonly observations = new HandObservationTracker();
   active = false;
-  lastResult: HandTrackingResult = { landmarks: [], pinchDistances: [], pinchDistance: null, pinching: false };
+  lastResult: HandTrackingResult = emptyResult();
 
   constructor(private readonly onStatus: (message: string, error?: boolean) => void) {}
 
@@ -90,9 +193,12 @@ export class HandTracker {
   disable(): void {
     this.generation += 1;
     this.active = false;
-    this.pinching = false;
     this.lastVideoTime = -1;
-    this.lastResult = { landmarks: [], pinchDistances: [], pinchDistance: null, pinching: false };
+    this.lastDetectionTime = -Infinity;
+    this.lastInferenceTimestamp = -Infinity;
+    this.minDetectionInterval = 80;
+    this.observations.reset();
+    this.lastResult = emptyResult();
     this.onStatus('Hand tracking off.');
   }
 
@@ -101,29 +207,34 @@ export class HandTracker {
     if (video.currentTime < this.lastVideoTime) this.lastVideoTime = -1;
     if (video.currentTime === this.lastVideoTime) return this.lastResult;
     this.lastVideoTime = video.currentTime;
+    const now = performance.now();
+    if (now - this.lastDetectionTime < this.minDetectionInterval) return this.lastResult;
+    this.lastDetectionTime = now;
+    const timestamp = Math.max(now, this.lastInferenceTimestamp + 100);
+    this.lastInferenceTimestamp = timestamp;
+    const started = now;
     try {
-      const result = this.landmarker.detectForVideo(video, performance.now());
-      const landmarks = result.landmarks;
-      const sourceWidth = video.videoWidth || 1;
-      const sourceHeight = video.videoHeight || 1;
-      const pinchDistances = landmarks.map((hand) => {
-        const thumb = hand[4];
-        const index = hand[8];
-        if (!thumb || !index) return null;
-        return Math.hypot(
-          (thumb.x - index.x) * sourceWidth,
-          (thumb.y - index.y) * sourceHeight,
-          (thumb.z - index.z) * sourceWidth * 0.35,
-        ) / sourceWidth;
-      });
-      const pinchDistance = pinchDistances[0] ?? null;
-      this.pinching = pinchDistance !== null && (this.pinching ? pinchDistance >= 0.075 : pinchDistance <= 0.05);
-      this.lastResult = { landmarks, pinchDistances, pinchDistance, pinching: this.pinching };
+      const result = this.landmarker.detectForVideo(video, timestamp);
+      this.minDetectionInterval = Math.min(250, Math.max(80, (performance.now() - started) * 1.5));
+      const hands = this.observations.update(
+        result.landmarks,
+        result.handednesses,
+        video.videoWidth || 1,
+        video.videoHeight || 1,
+      );
+      const pinchDistances = hands.map((hand) => hand.pinchDistance);
+      this.lastResult = {
+        hands,
+        landmarks: result.landmarks,
+        pinchDistances,
+        pinchDistance: pinchDistances[0] ?? null,
+        pinching: hands[0]?.pinching ?? false,
+      };
     } catch (error) {
       this.active = false;
-      this.pinching = false;
+      this.observations.reset();
       this.lastVideoTime = -1;
-      this.lastResult = { landmarks: [], pinchDistances: [], pinchDistance: null, pinching: false };
+      this.lastResult = emptyResult();
       this.onStatus(`Hand tracking stopped: ${error instanceof Error ? error.message : 'inference failed'}.`, true);
     }
     return this.lastResult;
@@ -133,6 +244,7 @@ export class HandTracker {
     this.generation += 1;
     this.disposed = true;
     this.active = false;
+    this.observations.reset();
     this.landmarker?.close();
     this.landmarker = null;
   }

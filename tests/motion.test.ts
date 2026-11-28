@@ -22,6 +22,10 @@ function emitOrientation(): void {
   globalThis.dispatchEvent(event);
 }
 
+function setScreenAngle(angle: number): void {
+  Object.defineProperty(globalThis.screen.orientation, 'angle', { value: angle, configurable: true });
+}
+
 describe('MotionController gyro samples', () => {
   const controllers: MotionController[] = [];
 
@@ -94,8 +98,8 @@ describe('MotionController gyro samples', () => {
     emitMotion(100, { alpha: 30, beta: 60, gamma: 90 });
     const first = motion.latestGyroSample;
     expect(first?.angularVelocity.x).toBeCloseTo(Math.PI / 3);
-    expect(first?.angularVelocity.y).toBeCloseTo(Math.PI / 2);
-    expect(first?.angularVelocity.z).toBeCloseTo(Math.PI / 6);
+    expect(first?.angularVelocity.y).toBeCloseTo(Math.PI / 6);
+    expect(first?.angularVelocity.z).toBeCloseTo(-Math.PI / 2);
 
     emitMotion(100, { alpha: 0, beta: 0, gamma: 0 });
     emitMotion(99, { alpha: 0, beta: 0, gamma: 0 });
@@ -114,6 +118,51 @@ describe('MotionController gyro samples', () => {
     expect(samples).toHaveLength(2);
     expect(motion.latestGyroSample).toBeNull();
     expect(motion.gyroEnabled).toBe(false);
+  });
+
+  it('rotates gyroscope samples into landscape screen axes', async () => {
+    const motion = createMotion();
+    setScreenAngle(90);
+    await motion.enable({ gyro: true });
+
+    emitMotion(100, { alpha: 30, beta: 60, gamma: 90 });
+    const sample = motion.latestGyroSample;
+    expect(sample?.angularVelocity.x).toBeCloseTo(Math.PI / 6);
+    expect(sample?.angularVelocity.y).toBeCloseTo(-Math.PI / 3);
+    expect(sample?.angularVelocity.z).toBeCloseTo(-Math.PI / 2);
+  });
+
+  it('preserves the calibrated forward direction when the screen rotates', async () => {
+    const motion = createMotion();
+    await motion.enable();
+    emitOrientation();
+    const before = motion.getTarget()!;
+
+    setScreenAngle(90);
+    globalThis.dispatchEvent(new Event('orientationchange'));
+    const after = motion.getTarget()!;
+    expect(after.x).toBeCloseTo(before.x);
+    expect(after.y).toBeCloseTo(before.y);
+    expect(after.z).toBeCloseTo(before.z);
+    expect(after.w).toBeCloseTo(before.w);
+  });
+
+  it('starts orientation and gyro permission requests together from one gesture', async () => {
+    let grantOrientation: ((value: 'granted') => void) | undefined;
+    let grantMotion: ((value: 'granted') => void) | undefined;
+    const orientationRequest = vi.fn(() => new Promise<'granted'>((resolve) => { grantOrientation = resolve; }));
+    const motionRequest = vi.fn(() => new Promise<'granted'>((resolve) => { grantMotion = resolve; }));
+    vi.stubGlobal('DeviceOrientationEvent', class { static requestPermission = orientationRequest; });
+    vi.stubGlobal('DeviceMotionEvent', class { static requestPermission = motionRequest; });
+    const motion = createMotion();
+
+    const enabling = motion.enable({ gyro: true });
+    expect(orientationRequest).toHaveBeenCalledTimes(1);
+    expect(motionRequest).toHaveBeenCalledTimes(1);
+    grantMotion?.('granted');
+    grantOrientation?.('granted');
+    await expect(enabling).resolves.toBe(true);
+    expect(motion.gyroEnabled).toBe(true);
   });
 
   it('keeps orientation enabled when optional gyro permission is denied', async () => {

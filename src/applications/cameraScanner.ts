@@ -2,7 +2,9 @@ import type { ApplicationContext, ApplicationInstance, ScanRecord } from '../typ
 import { storage } from '../core/storage';
 import { SpatialScanner, type ScanStats } from '../services/scanner';
 import { drawEmptyState, fillRoundedRect, roundedRect } from '../spatial/canvasUi';
-import { actionAt, drawButton, drawVideoCover, videoCoverTransform, type CanvasAction } from './ui';
+import { actionAt, drawButton, drawVideoContain, type CanvasAction } from './ui';
+import { currentScreenAngle } from '../core/cameraPresentation';
+import { mapCameraLandmarkToViewport } from '../tracking/handMapping';
 
 const HAND_CONNECTIONS: Array<[number, number]> = [
   [0, 1], [1, 2], [2, 3], [3, 4],
@@ -26,15 +28,17 @@ export function createCameraApp(context: ApplicationContext): ApplicationInstanc
       const preview = { x: 16, y: 14, width: width - 32, height: height - 82 };
       fillRoundedRect(ctx, preview.x, preview.y, preview.width, preview.height, 16, '#050c16');
       if (context.rearCamera.ready) {
-        drawVideoCover(ctx, context.rearCamera.video, preview.x, preview.y, preview.width, preview.height);
+        drawVideoContain(ctx, context.rearCamera.video, preview.x, preview.y, preview.width, preview.height);
         const result = context.handTracker.lastResult;
         if (showLandmarks && context.handTracker.active && result.landmarks[0]) {
           const landmarks = result.landmarks[0];
-          const transform = videoCoverTransform(context.rearCamera.video, preview.x, preview.y, preview.width, preview.height);
-          const project = (point: { x: number; y: number }): { x: number; y: number } => ({
-            x: transform.offsetX + point.x * transform.sourceWidth * transform.scale,
-            y: transform.offsetY + point.y * transform.sourceHeight * transform.scale,
-          });
+          const camera = { width: context.rearCamera.video.videoWidth || 1, height: context.rearCamera.video.videoHeight || 1 };
+          const viewport = { width: preview.width, height: preview.height };
+          const screenAngle = currentScreenAngle();
+          const project = (point: { x: number; y: number }): { x: number; y: number } => {
+            const mapped = mapCameraLandmarkToViewport(point, camera, viewport, 'contain', screenAngle, false);
+            return { x: preview.x + (mapped?.x ?? point.x * preview.width), y: preview.y + (mapped?.y ?? point.y * preview.height) };
+          };
           ctx.strokeStyle = result.pinching ? '#7cf5c8' : '#75e7ff';
           ctx.lineWidth = 2;
           for (const [from, to] of HAND_CONNECTIONS) {
@@ -121,7 +125,7 @@ export function createScannerApp(context: ApplicationContext): ApplicationInstan
       const preview = { x: 16, y: 14, width: width - 32, height: height - 104 };
       fillRoundedRect(ctx, preview.x, preview.y, preview.width, preview.height, 16, '#050c16');
       if (context.rearCamera.ready) {
-        drawVideoCover(ctx, context.rearCamera.video, preview.x, preview.y, preview.width, preview.height);
+        drawVideoContain(ctx, context.rearCamera.video, preview.x, preview.y, preview.width, preview.height);
         ctx.strokeStyle = scanner.scanning ? '#75e7ff' : 'rgba(255,255,255,.28)';
         ctx.lineWidth = 1;
         ctx.setLineDash([6, 7]);

@@ -7,15 +7,14 @@ import { getPanoramaUrl, initializePanoramaLibrary } from './core/environments';
 import { MotionController } from './core/motion';
 import { loadSettings, loadWindowRecords, saveSettings, saveWindowRecords, sanitizeSettings } from './core/settings';
 import { storage } from './core/storage';
-import { applyInterfacePalette, getInterfacePalette, INTERFACE_PALETTES } from './core/theme';
+import { applyInterfacePalette, getInterfacePalette, HAND_COLORS, INTERFACE_PALETTES } from './core/theme';
 import { uiSound, type UiSoundName } from './core/uiSound';
 import type { GamepadCommand, GamepadControl } from './input/gamepad';
 import { UniversalKeyboardManager } from './input/keyboardManager';
 import { SpatialScene } from './spatial/scene';
 import { ArmTracker } from './tracking/armTracking';
-import { HandOverlay } from './tracking/handOverlay';
 import { HandTracker } from './tracking/handTracking';
-import type { AppSettings, HandVisualPoint, StoredFile, TextRequestOptions, WindowState } from './types';
+import type { AppSettings, StoredFile, TextRequestOptions, WindowState } from './types';
 import type { SpatialCapabilities } from './spatial/intelligence/types';
 
 function element<T extends HTMLElement>(id: string): T {
@@ -37,9 +36,9 @@ const modalTitle = element('modal-title');
 const gazeReticle = element('gaze-reticle');
 const gazeProgress = element('gaze-progress');
 const handCursor = element('hand-cursor');
-const handOverlay = new HandOverlay(element<HTMLCanvasElement>('hand-layer'));
 const handsButton = element<HTMLButtonElement>('hands-button');
 let settings = loadSettings();
+document.body.classList.toggle('camera-environment', settings.environment === 'camera');
 uiSound.configure(settings);
 applyInterfacePalette(settings.palette);
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -51,6 +50,8 @@ let spatialCameraOwned = false;
 let spatialModeGeneration = 0;
 let environmentCameraOwned = false;
 let manualCameraOwned = false;
+let vrFullscreenEntered = false;
+let vrOrientationLocked = false;
 let deviceBusy = false;
 let selectedBluetoothName: string | null = null;
 let modalResolver: ((value: string | boolean | null) => void) | null = null;
@@ -72,8 +73,8 @@ interface HandFrame {
   pinching: boolean;
   progress: number;
   cursor: boolean;
-  landmarks: HandVisualPoint[];
-  arms: HandVisualPoint[];
+  hands: Array<{ id: number; handedness: string; landmarks: Array<{ x: number; y: number; z?: number; visibility?: number }>; pinching: boolean }>;
+  arms: Array<{ x: number; y: number; z?: number; visibility?: number }>;
 }
 
 function notify(message: string): void {
@@ -102,19 +103,16 @@ function syncHandControls(active: boolean): void {
   if (!active) {
     handCursor.classList.add('hidden');
     handCursor.classList.remove('pinching');
-    handOverlay.clear();
   }
 }
 
 function updateHandFrame(frame: HandFrame | null): void {
-  if (!frame || vrActive) {
+  if (!frame) {
     handCursor.classList.add('hidden');
     handCursor.classList.remove('pinching');
-    handOverlay.clear();
     return;
   }
-  handOverlay.draw(frame.landmarks, frame.arms, frame.pinching);
-  handCursor.classList.toggle('hidden', !frame.cursor);
+  handCursor.classList.toggle('hidden', !frame.cursor || vrActive);
   handCursor.classList.toggle('pinching', frame.pinching);
   handCursor.style.left = `${frame.x}px`;
   handCursor.style.top = `${frame.y}px`;
@@ -395,7 +393,6 @@ const handTracker = new HandTracker((message, error = false) => {
 const armTracker = new ArmTracker((message, error = false) => {
   if (error) notify(message);
 });
-handOverlay.setCameraDimensions(() => ({ width: rearCamera.video.videoWidth || 1, height: rearCamera.video.videoHeight || 1 }));
 
 function toggleLauncher(force?: boolean): void {
   const open = force ?? !launcher.classList.contains('open');
@@ -713,14 +710,14 @@ function updateSpatialStatus(capabilities: SpatialCapabilities): void {
   setStatus('spatial-status', label, capabilities.activeMode === 'off' && capabilities.requestedMode !== 'off');
 }
 
-async function setSpatialMode(mode: AppSettings['spatialMode']): Promise<void> {
+async function setSpatialMode(mode: AppSettings['spatialMode'], requestSensors = vrActive): Promise<void> {
   const generation = ++spatialModeGeneration;
   if (spatialCameraOwned) {
     rearCamera.release('spatial');
     spatialCameraOwned = false;
   }
   let cameraAvailable = false;
-  if (mode === 'camera' || mode === 'full') {
+  if (requestSensors && (mode === 'camera' || mode === 'full')) {
     try {
       await rearCamera.acquire('spatial');
       if (generation !== spatialModeGeneration) {
@@ -738,7 +735,7 @@ async function setSpatialMode(mode: AppSettings['spatialMode']): Promise<void> {
   try {
     if (mode === 'off') {
       if (motion.enabled) await motion.enable({ gyro: false });
-    } else {
+    } else if (requestSensors) {
       await motion.enable({ gyro: true, onGyro: (sample) => {
         if (generation !== spatialModeGeneration) return;
         const orientation = motion.getTarget() ?? scene.camera.quaternion;
@@ -770,6 +767,7 @@ function updateSettings(partial: Partial<AppSettings>): void {
   const spatialChanged = partial.spatialMode !== undefined && partial.spatialMode !== settings.spatialMode;
   const environmentChanged = partial.environment !== undefined && partial.environment !== settings.environment;
   settings = sanitizeSettings({ ...settings, ...partial });
+  document.body.classList.toggle('camera-environment', settings.environment === 'camera');
   uiSound.configure(settings);
   scene.applySettings(settings);
   if (!saveSettings(settings)) notify('Settings are active for this session but could not be persisted.');
@@ -811,8 +809,13 @@ function syncSettingsControls(): void {
   element<HTMLInputElement>('ui-sound-toggle').checked = settings.uiSoundEnabled;
   element<HTMLInputElement>('ui-sound-volume').value = String(settings.uiSoundVolume);
   element('ui-sound-volume-output').textContent = `${Math.round(settings.uiSoundVolume * 100)}%`;
-  document.querySelectorAll<HTMLButtonElement>('.palette-swatch').forEach((button) => {
+  document.querySelectorAll<HTMLButtonElement>('.palette-swatch[data-palette]').forEach((button) => {
     const active = button.dataset.palette === settings.palette;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+  document.querySelectorAll<HTMLButtonElement>('.hand-color-swatch').forEach((button) => {
+    const active = button.dataset.handColor === settings.handColor;
     button.classList.toggle('active', active);
     button.setAttribute('aria-pressed', String(active));
   });
@@ -1100,7 +1103,39 @@ else onWindowsChanged([]);
 if (settings.environment === 'camera') {
   void rearCamera.acquire('environment').then(() => { environmentCameraOwned = true; }).catch(() => undefined);
 }
-void setSpatialMode(settings.spatialMode);
+void setSpatialMode(settings.spatialMode, false);
+
+type LockableScreenOrientation = ScreenOrientation & {
+  lock?: (orientation: 'landscape') => Promise<void>;
+  unlock?: () => void;
+};
+
+async function requestVrLandscape(): Promise<void> {
+  try {
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      await document.documentElement.requestFullscreen();
+      vrFullscreenEntered = true;
+    }
+  } catch {
+    vrFullscreenEntered = false;
+  }
+  try {
+    const orientation = screen.orientation as LockableScreenOrientation | undefined;
+    if (orientation?.lock) {
+      await orientation.lock('landscape');
+      vrOrientationLocked = true;
+    }
+  } catch {
+    vrOrientationLocked = false;
+  }
+}
+
+function releaseVrLandscape(): void {
+  if (vrOrientationLocked) (screen.orientation as LockableScreenOrientation | undefined)?.unlock?.();
+  vrOrientationLocked = false;
+  if (vrFullscreenEntered && document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+  vrFullscreenEntered = false;
+}
 
 function setVrActive(active: boolean): void {
   vrActive = active;
@@ -1115,9 +1150,13 @@ function setVrActive(active: boolean): void {
     toggleSettings(false);
     closeKeyboard();
     closeUtility();
-    if (!motion.enabled) void motion.enable().catch(() => undefined);
+    void requestVrLandscape();
+    void motion.enable({ gyro: settings.spatialMode !== 'off' }).then((enabled) => {
+      if (enabled && settings.spatialMode !== 'off') void setSpatialMode(settings.spatialMode, true);
+    }).catch(() => undefined);
     notify('Cardboard mode active. Spatial taskbar, gaze and enabled hands select controls.');
   } else {
+    releaseVrLandscape();
     notify('VR mode exited.');
   }
 }
@@ -1180,6 +1219,20 @@ for (const palette of INTERFACE_PALETTES) {
   button.style.setProperty('--swatch-secondary', palette.secondary);
   button.onclick = () => updateSettings({ palette: palette.id });
   paletteControl.append(button);
+}
+
+const handColorControl = element('hand-color-control');
+for (const handColor of HAND_COLORS) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'palette-swatch hand-color-swatch';
+  button.dataset.handColor = handColor.id;
+  button.title = `${handColor.name} hand`;
+  button.setAttribute('aria-label', `${handColor.name} 3D hand color`);
+  button.style.setProperty('--swatch', handColor.color);
+  button.style.setProperty('--swatch-secondary', handColor.color);
+  button.onclick = () => updateSettings({ handColor: handColor.id });
+  handColorControl.append(button);
 }
 
 const sensitivity = element<HTMLInputElement>('motion-sensitivity');
@@ -1258,7 +1311,6 @@ refreshDeviceStatus();
 
 globalThis.addEventListener('resize', () => {
   scene.resize();
-  handOverlay.clear();
 });
 globalThis.addEventListener('pointermove', (event) => {
   const target = event.target;

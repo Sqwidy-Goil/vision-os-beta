@@ -9,6 +9,7 @@ export type KeyboardLayout = 'azerty' | 'qwerty';
 export type EnvironmentId = 'venice' | 'loft' | 'camera' | `custom:${string}`;
 export type QualityMode = 'auto' | 'high' | 'low';
 export type InterfacePaletteId = 'glacier' | 'lagoon' | 'sunset' | 'orchid' | 'citrus' | 'graphite';
+export type HandColorId = 'beige' | 'light' | 'tan' | 'brown' | 'dark' | 'porcelain';
 
 export interface HandVisualPoint {
   x: number;
@@ -83,6 +84,7 @@ export interface AppSettings {
   defaultWindowScale: number;
   environmentExposure: number;
   handSmoothing: number;
+  handColor: HandColorId;
   dwellTime: number;
   spatialMode: SpatialMode;
   showEnvironmentMap: boolean;
@@ -238,6 +240,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultWindowScale: 1,
   environmentExposure: 1,
   handSmoothing: 0.3,
+  handColor: 'beige',
   dwellTime: 0.9,
   spatialMode: 'off',
   showEnvironmentMap: false,

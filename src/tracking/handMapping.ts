@@ -1,43 +1,25 @@
-export interface CameraDimensions {
-  width: number;
-  height: number;
-}
+import {
+  calculateCameraPresentation,
+  projectCameraPoint,
+  type CameraDimensions,
+  type CameraFit,
+  type NormalizedPoint,
+  type ViewportPoint,
+} from '../core/cameraPresentation';
 
-export interface NormalizedPoint {
-  x: number;
-  y: number;
-}
+export type { CameraDimensions, CameraFit, NormalizedPoint, ViewportPoint } from '../core/cameraPresentation';
 
-export interface ViewportPoint {
-  x: number;
-  y: number;
-}
-
-function isValidDimensions(dimensions: CameraDimensions): boolean {
-  return Number.isFinite(dimensions.width) && dimensions.width > 0
-    && Number.isFinite(dimensions.height) && dimensions.height > 0;
-}
-
-/** Maps through a centered object-fit: cover crop and mirrors the source horizontally. */
+/** Maps through the oriented camera presentation and mirrors the source horizontally. */
 export function mapCameraLandmarkToViewport(
   point: NormalizedPoint,
   camera: CameraDimensions,
   viewport: CameraDimensions,
+  fit: CameraFit = 'cover',
+  screenAngle = 0,
+  mirror = true,
 ): ViewportPoint | null {
-  if (!isValidDimensions(camera) || !isValidDimensions(viewport)
-    || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
-
-  const scale = Math.max(viewport.width / camera.width, viewport.height / camera.height);
-  const renderedWidth = camera.width * scale;
-  const renderedHeight = camera.height * scale;
-  const offsetX = (viewport.width - renderedWidth) / 2;
-  const offsetY = (viewport.height - renderedHeight) / 2;
-  const mapped = {
-    x: (1 - point.x) * renderedWidth + offsetX,
-    y: point.y * renderedHeight + offsetY,
-  };
-
-  return Number.isFinite(mapped.x) && Number.isFinite(mapped.y) ? mapped : null;
+  const presentation = calculateCameraPresentation(camera, viewport, fit, screenAngle);
+  return presentation ? projectCameraPoint(point, presentation, mirror) : null;
 }
 
 /** Enters at enterDistance and remains pinching until releaseDistance is reached. */

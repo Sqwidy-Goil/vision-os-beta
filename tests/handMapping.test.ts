@@ -36,6 +36,69 @@ describe('mirrored cover camera mapping', () => {
     expect(bottom?.y).toBeCloseTo(432.375);
   });
 
+  it('letterboxes a landscape camera in portrait without stretching or cropping', () => {
+    const camera = { width: 1280, height: 720 };
+    const viewport = { width: 390, height: 844 };
+    const topLeft = mapCameraLandmarkToViewport({ x: 0, y: 0 }, camera, viewport, 'contain');
+    const bottomRight = mapCameraLandmarkToViewport({ x: 1, y: 1 }, camera, viewport, 'contain');
+
+    expect(topLeft).toEqual({ x: 390, y: 312.3125 });
+    expect(bottomRight).toEqual({ x: 0, y: 531.6875 });
+  });
+
+  it('rotates and mirrors landscape camera corners without stretching', () => {
+    const camera = { width: 1280, height: 720 };
+    const viewport = { width: 844, height: 390 };
+    const topLeft = mapCameraLandmarkToViewport({ x: 0, y: 0 }, camera, viewport, 'contain', 90);
+    const topRight = mapCameraLandmarkToViewport({ x: 1, y: 0 }, camera, viewport, 'contain', 90);
+    const bottomLeft = mapCameraLandmarkToViewport({ x: 0, y: 1 }, camera, viewport, 'contain', 90);
+    const bottomRight = mapCameraLandmarkToViewport({ x: 1, y: 1 }, camera, viewport, 'contain', 90);
+
+    expect(topLeft?.x).toBeCloseTo(531.6875);
+    expect(topLeft?.y).toBeCloseTo(390);
+    expect(topRight?.x).toBeCloseTo(531.6875);
+    expect(topRight?.y).toBeCloseTo(0);
+    expect(bottomLeft?.x).toBeCloseTo(312.3125);
+    expect(bottomLeft?.y).toBeCloseTo(390);
+    expect(bottomRight?.x).toBeCloseTo(312.3125);
+    expect(bottomRight?.y).toBeCloseTo(0);
+  });
+
+  it('uses the opposite landscape rotation for a 270 degree screen', () => {
+    const camera = { width: 1280, height: 720 };
+    const viewport = { width: 844, height: 390 };
+    const topLeft = mapCameraLandmarkToViewport({ x: 0, y: 0 }, camera, viewport, 'contain', 270);
+    const topRight = mapCameraLandmarkToViewport({ x: 1, y: 0 }, camera, viewport, 'contain', 270);
+
+    expect(topLeft?.x).toBeCloseTo(312.3125);
+    expect(topLeft?.y).toBeCloseTo(0);
+    expect(topRight?.x).toBeCloseTo(312.3125);
+    expect(topRight?.y).toBeCloseTo(390);
+  });
+
+  it('can preserve the rear-camera direction without mirroring', () => {
+    expect(mapCameraLandmarkToViewport(
+      { x: 0.25, y: 0.75 },
+      { width: 640, height: 480 },
+      { width: 320, height: 240 },
+      'cover',
+      0,
+      false,
+    )).toEqual({ x: 80, y: 180 });
+  });
+
+  it('pillarboxes a portrait camera in landscape while keeping its center', () => {
+    const camera = { width: 720, height: 1280 };
+    const viewport = { width: 844, height: 390 };
+    const center = mapCameraLandmarkToViewport({ x: 0.5, y: 0.5 }, camera, viewport, 'contain');
+    const left = mapCameraLandmarkToViewport({ x: 0, y: 0 }, camera, viewport, 'contain');
+    const right = mapCameraLandmarkToViewport({ x: 1, y: 1 }, camera, viewport, 'contain');
+
+    expect(center).toEqual({ x: 422, y: 195 });
+    expect(left).toEqual({ x: 531.6875, y: 0 });
+    expect(right).toEqual({ x: 312.3125, y: 390 });
+  });
+
   it('crops a portrait camera horizontally without changing its center', () => {
     const camera = { width: 720, height: 1280 };
     const viewport = { width: 390, height: 844 };

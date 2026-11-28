@@ -11,14 +11,17 @@ import {
   MathUtils,
   Mesh,
   MeshBasicMaterial,
+  NoToneMapping,
+  OrthographicCamera,
   PerspectiveCamera,
   Plane,
+  PlaneGeometry,
   Points,
   PointsMaterial,
   Quaternion,
   Raycaster,
-  RepeatWrapping,
   Scene,
+  ShaderMaterial,
   SphereGeometry,
   SRGBColorSpace,
   Texture,
@@ -29,6 +32,7 @@ import {
   WebGLRenderer,
 } from 'three';
 import type { RearCamera } from '../core/camera';
+import { currentScreenAngle } from '../core/cameraPresentation';
 import { getInterfacePalette } from '../core/theme';
 import { uiSound } from '../core/uiSound';
 import type { GamepadSummary } from '../core/deviceCapabilities';
@@ -57,14 +61,20 @@ import type { CompanionClientStatus } from './companion/types';
 
 type SceneHooks = SpatialSceneOptions;
 
+type HandVisualObservation = {
+  id: number;
+  handedness: string;
+  landmarks: HandVisualPoint[];
+  pinching: boolean;
+};
+
 type HandVisualFrame = {
   x: number;
   y: number;
   pinching: boolean;
   progress: number;
   cursor: boolean;
-  landmarks: HandVisualPoint[];
-  secondaryLandmarks?: HandVisualPoint[];
+  hands: HandVisualObservation[];
   arms: HandVisualPoint[];
 };
 
@@ -104,6 +114,48 @@ const PANORAMA_URLS = {
   venice: `${import.meta.env.BASE_URL}environments/venice-360.jpg`,
   loft: `${import.meta.env.BASE_URL}environments/loft-360.jpg`,
 };
+
+const CAMERA_BACKGROUND_VERTEX = `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+const CAMERA_BACKGROUND_FRAGMENT = `
+  precision mediump float;
+  varying vec2 vUv;
+  uniform sampler2D tVideo;
+  uniform vec2 sourceSize;
+  uniform vec2 viewportSize;
+  uniform float screenAngle;
+
+  void main() {
+    float cosine = cos(screenAngle);
+    float sine = sin(screenAngle);
+    vec2 orientedSize = vec2(
+      abs(cosine) * sourceSize.x + abs(sine) * sourceSize.y,
+      abs(sine) * sourceSize.x + abs(cosine) * sourceSize.y
+    );
+    float scale = min(viewportSize.x / orientedSize.x, viewportSize.y / orientedSize.y);
+    vec2 renderedSize = orientedSize * scale;
+    vec2 offset = (viewportSize - renderedSize) * 0.5;
+    vec2 screenPoint = vec2(vUv.x, 1.0 - vUv.y) * viewportSize;
+    vec2 point = (screenPoint - offset) / renderedSize;
+    if (point.x < 0.0 || point.x > 1.0 || point.y < 0.0 || point.y > 1.0) {
+      gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+      return;
+    }
+    vec2 centered = point - 0.5;
+    vec2 sourcePoint = vec2(
+      cosine * centered.x - sine * centered.y,
+      sine * centered.x + cosine * centered.y
+    ) + 0.5;
+    gl_FragColor = texture2D(tVideo, vec2(sourcePoint.x, 1.0 - sourcePoint.y));
+    #include <colorspace_fragment>
+  }
+`;
 
 export interface SpatialSceneOptions {
   getDefinition: (id: string) => ApplicationDefinition | undefined;
@@ -162,8 +214,24 @@ export class SpatialScene {
   private readonly textureLoader = new TextureLoader();
   private panorama: Mesh<SphereGeometry, MeshBasicMaterial> | null = null;
   private environmentTexture: Texture | null = null;
+  private readonly cameraBackgroundScene = new Scene();
+  private readonly cameraBackgroundCamera = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  private readonly cameraBackgroundMaterial = new ShaderMaterial({
+    vertexShader: CAMERA_BACKGROUND_VERTEX,
+    fragmentShader: CAMERA_BACKGROUND_FRAGMENT,
+    uniforms: {
+      tVideo: { value: null as Texture | null },
+      sourceSize: { value: new Vector2(1, 1) },
+      viewportSize: { value: new Vector2(1, 1) },
+      screenAngle: { value: 0 },
+    },
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+  });
   private environmentGeneration = 0;
   private cameraEnvironmentReady = false;
+  private cameraBackgroundKey = '';
   private handEnvironmentDrag: { x: number; y: number; rotationX: number; rotationY: number } | null = null;
   private readonly raycaster = new Raycaster();
   private readonly gazeRaycaster = new Raycaster();
@@ -180,7 +248,7 @@ export class SpatialScene {
   private latestSpatialFrame: SpatialFrame | null = null;
   private lastSpatialFrameIngest = 0;
   private readonly spatialInput = new SpatialInput();
-  private readonly spatialHands = new SpatialHands();
+  private readonly spatialHands: SpatialHands;
   private readonly spatialNotification = new SpatialNotification();
   private readonly viewTarget = new Quaternion();
   private readonly identityQuaternion = new Quaternion();
@@ -201,11 +269,10 @@ export class SpatialScene {
   private handDragging = false;
   private twoHandResizing = false;
   private suppressHandActivation = false;
-  private smoothedHand: { x: number; y: number } | null = null;
-  private handInteraction = new HandInteractionController();
+  private readonly smoothedHands = new Map<number, { landmarks: HandVisualPoint[]; lastUpdate: number }>();
+  private readonly handInteractions = new Map<number, HandInteractionController>();
+  private primaryHandId: number | null = null;
   private handVisualFrame: HandVisualFrame | null = null;
-  private secondaryHandLandmarks: HandVisualPoint[] = [];
-  private lastHandUpdateTime = 0;
   private lookPointer: { id: number; x: number; y: number; yaw: number; pitch: number } | null = null;
   private vrPointer: { id: number; x: number; y: number } | null = null;
   private readonly gamepad = new GamepadMapper(() => {
@@ -246,6 +313,7 @@ export class SpatialScene {
   ) {
     this.settings = settings;
     this.currentEnvironment = settings.environment;
+    this.spatialHands = new SpatialHands(undefined, (message) => this.hooks.notify(message));
     this.companionClient = new CompanionClient({
       intelligence: this.intelligence,
       getCompanionEnabled: () => this.settings.companionEnabled,
@@ -256,7 +324,7 @@ export class SpatialScene {
     });
     this.renderer = new WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
     this.renderer.outputColorSpace = SRGBColorSpace;
-    this.renderer.toneMapping = ACESFilmicToneMapping;
+    this.renderer.toneMapping = settings.environment === 'camera' ? NoToneMapping : ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = settings.environmentExposure;
     this.renderer.setClearColor(environmentColors(settings.environment).background);
     this.maxPixelRatio = Math.min(globalThis.devicePixelRatio || 1, settings.quality === 'high' ? 2 : 1.5);
@@ -301,6 +369,9 @@ export class SpatialScene {
       this.hooks.onSpatialFrame(frame);
     });
     this.scene.add(this.environment, this.scanGroup, this.taskbar.group, this.environmentRenderer.group, this.spatialInput.group, this.spatialNotification.group, this.spatialHands.group);
+    const cameraBackground = new Mesh(new PlaneGeometry(2, 2), this.cameraBackgroundMaterial);
+    cameraBackground.frustumCulled = false;
+    this.cameraBackgroundScene.add(cameraBackground);
     this.buildEnvironment(settings.environment);
     domLayer.removeAttribute('aria-hidden');
     canvas.addEventListener('pointerdown', this.handlePointerDown);
@@ -344,6 +415,9 @@ export class SpatialScene {
     const window = this.windows.get(id);
     if (!window) return;
     const name = window.definition.name;
+    if (this.drag?.window === window || this.handScroll?.window === window || this.contentPointer?.window === window) this.finishHandDrag(false);
+    if (this.drag?.window === window) this.endWindowDrag();
+    this.contentPointer = null;
     window.instance.suspend?.();
     window.instance.deactivate?.();
     this.windowManager.close(id);
@@ -477,6 +551,8 @@ export class SpatialScene {
     if (this.currentEnvironment === environment) return;
     this.currentEnvironment = environment;
     this.settings.environment = environment;
+    this.renderer.toneMapping = environment === 'camera' ? NoToneMapping : ACESFilmicToneMapping;
+    this.stereo.setSettings(this.settings.ipd, this.settings.fov, environment === 'camera' ? 0 : this.settings.distortion);
     this.buildEnvironment(environment);
     this.hooks.notify(`Environment changed to ${environment}.`);
   }
@@ -489,9 +565,11 @@ export class SpatialScene {
     uiSound.configure(settings);
     this.companionClient.setEnabled(settings.companionEnabled);
     this.motion.sensitivity = settings.motionSensitivity;
-    this.stereo.setSettings(settings.ipd, settings.fov, settings.distortion);
+    this.stereo.setSettings(settings.ipd, settings.fov, settings.environment === 'camera' ? 0 : settings.distortion);
+    this.renderer.toneMapping = settings.environment === 'camera' ? NoToneMapping : ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = settings.environmentExposure;
-    this.handInteraction.configure({ dwellTime: settings.dwellTime, movementThreshold: 20 });
+    this.handInteractions.forEach((interaction) => interaction.configure({ dwellTime: settings.dwellTime, movementThreshold: 20 }));
+    this.spatialHands.setColor(settings.handColor);
     this.taskbar.setGlassTransparency();
     this.taskbar.setInterfacePalette();
     if (taskbarPlacementChanged) {
@@ -529,8 +607,9 @@ export class SpatialScene {
     this.lookPointer = null;
     this.pointers.clear();
     this.vrPointer = null;
-    this.handInteraction.reset();
-    this.lastHandUpdateTime = 0;
+    this.handInteractions.forEach((interaction) => interaction.reset());
+    this.primaryHandId = null;
+    this.smoothedHands.clear();
     this.emitHandFrame(null);
     this.taskbar.setVisible(active);
     if (!active) {
@@ -872,6 +951,7 @@ export class SpatialScene {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.stereo.resize(width, height, this.pixelRatio);
+    this.updateCameraBackground();
   };
 
   dispose(): void {
@@ -902,6 +982,10 @@ export class SpatialScene {
     this.spatialInput.destroy();
     this.spatialNotification.destroy();
     this.spatialHands.destroy();
+    this.cameraBackgroundMaterial.dispose();
+    this.cameraBackgroundScene.traverse((object) => {
+      if (object instanceof Mesh) object.geometry.dispose();
+    });
     this.stereo.dispose();
     this.renderer.dispose();
   }
@@ -923,7 +1007,10 @@ export class SpatialScene {
     const generation = ++this.environmentGeneration;
     this.environmentTexture?.dispose();
     this.environmentTexture = null;
+    this.cameraBackgroundMaterial.uniforms.tVideo.value = null;
     this.panorama = null;
+    this.cameraEnvironmentReady = false;
+    this.cameraBackgroundKey = '';
     this.environment.rotation.set(0, 0, 0);
     this.environment.traverse((object) => {
       if (object instanceof Mesh || object instanceof Points) {
@@ -934,7 +1021,7 @@ export class SpatialScene {
     });
     this.environment.clear();
     const colors = environmentColors(environment);
-    this.scene.background = colors.background;
+    this.scene.background = environment === 'camera' ? null : colors.background;
     this.scene.fog = null;
     this.renderer.setClearColor(colors.background);
 
@@ -942,11 +1029,13 @@ export class SpatialScene {
       this.cameraEnvironmentReady = this.rearCamera.ready;
       if (this.cameraEnvironmentReady) {
         const texture = new VideoTexture(this.rearCamera.video);
-        texture.wrapS = RepeatWrapping;
-        texture.repeat.x = -1;
-        texture.offset.x = 1;
+        texture.colorSpace = SRGBColorSpace;
+        texture.minFilter = LinearFilter;
+        texture.magFilter = LinearFilter;
+        texture.generateMipmaps = false;
         this.environmentTexture = texture;
-        this.addPanorama(texture);
+        this.cameraBackgroundMaterial.uniforms.tVideo.value = texture;
+        this.updateCameraBackground();
       }
       return;
     }
@@ -984,6 +1073,31 @@ export class SpatialScene {
     panorama.rotation.y = this.currentEnvironment === 'loft' ? Math.PI : 0;
     this.environment.add(panorama);
     this.panorama = panorama;
+  }
+
+  private updateCameraBackground(): void {
+    if (this.currentEnvironment !== 'camera') return;
+    const ready = this.rearCamera.ready;
+    if (this.cameraEnvironmentReady !== ready) {
+      this.buildEnvironment('camera');
+      return;
+    }
+    const texture = this.environmentTexture;
+    const video = this.rearCamera.video;
+    if (!ready || !(texture instanceof VideoTexture) || !video.videoWidth || !video.videoHeight) return;
+    const viewportWidth = this.vrActive
+      ? Math.max(1, this.stereo.eyeSize.x)
+      : Math.max(1, this.canvas.clientWidth || globalThis.innerWidth);
+    const viewportHeight = this.vrActive
+      ? Math.max(1, this.stereo.eyeSize.y)
+      : Math.max(1, this.canvas.clientHeight || globalThis.innerHeight);
+    const screenAngle = currentScreenAngle();
+    const key = `${video.videoWidth}x${video.videoHeight}:${viewportWidth.toFixed(1)}x${viewportHeight.toFixed(1)}:${this.vrActive}:${screenAngle}`;
+    if (key === this.cameraBackgroundKey) return;
+    this.cameraBackgroundKey = key;
+    this.cameraBackgroundMaterial.uniforms.sourceSize.value.set(video.videoWidth, video.videoHeight);
+    this.cameraBackgroundMaterial.uniforms.viewportSize.value.set(viewportWidth, viewportHeight);
+    this.cameraBackgroundMaterial.uniforms.screenAngle.value = screenAngle * Math.PI / 180;
   }
 
   private animate = (): void => {
@@ -1025,7 +1139,7 @@ export class SpatialScene {
         this.vrActive,
         this.vrActive ? this.settings.fov : this.camera.fov,
         this.vrActive ? this.stereo.leftCamera.aspect : this.camera.aspect,
-        this.settings.distortion,
+        this.currentEnvironment === 'camera' ? 0 : this.settings.distortion,
       );
       if (this.vrActive) {
         this.taskbar.render();
@@ -1034,30 +1148,32 @@ export class SpatialScene {
         this.spatialInput.render();
         this.spatialNotification.update(this.camera.quaternion, distanceScale, time);
       }
-      if (this.currentEnvironment === 'camera' && this.cameraEnvironmentReady !== this.rearCamera.ready) this.buildEnvironment('camera');
+      this.updateCameraBackground();
       this.scanGroup.rotation.y += delta * 0.08;
       this.updateGamepad(delta);
       this.updateHandTracking();
-      if (this.vrActive) {
-        const width = this.canvas.clientWidth || globalThis.innerWidth;
-        const height = this.canvas.clientHeight || globalThis.innerHeight;
-        this.spatialHands.update(
-          this.handVisualFrame,
-          this.camera.quaternion,
-          { width: width / 2, height },
-          { width: this.rearCamera.video.videoWidth || width, height: this.rearCamera.video.videoHeight || height },
-          this.settings.fov,
-          this.handVisualFrame && this.handVisualFrame.x >= width / 2 ? 'right' : 'left',
-        );
-      } else this.spatialHands.hide();
+      const width = this.canvas.clientWidth || globalThis.innerWidth;
+      const height = this.canvas.clientHeight || globalThis.innerHeight;
+      this.spatialHands.update(
+        this.handVisualFrame,
+        this.camera.quaternion,
+        this.camera.position,
+        { width: this.vrActive ? width / 2 : width, height },
+        { width: this.rearCamera.video.videoWidth || width, height: this.rearCamera.video.videoHeight || height },
+        this.vrActive ? this.settings.fov : this.camera.fov,
+        this.currentEnvironment === 'camera' ? 'contain' : 'cover',
+        currentScreenAngle(),
+        this.currentEnvironment !== 'camera',
+      );
       this.updateOverlays();
+      const cameraBackground = this.currentEnvironment === 'camera' && this.cameraEnvironmentReady && this.environmentTexture
+        ? this.cameraBackgroundScene
+        : null;
       if (this.vrActive) {
-        this.stereo.render(this.scene, this.camera.position, this.camera.quaternion);
+        this.stereo.render(this.scene, this.camera.position, this.camera.quaternion, cameraBackground);
         this.updateGaze(delta);
       } else {
-        this.renderer.setRenderTarget(null);
-        this.renderer.setViewport(0, 0, this.canvas.clientWidth || globalThis.innerWidth, this.canvas.clientHeight || globalThis.innerHeight);
-        this.renderer.render(this.scene, this.camera);
+        this.renderMainScene(cameraBackground);
       }
       this.updateAdaptiveQuality(delta);
     } catch (error) {
@@ -1070,6 +1186,22 @@ export class SpatialScene {
       this.animationFrame = requestAnimationFrame(this.animate);
     }
   };
+
+  private renderMainScene(background: Scene | null): void {
+    this.renderer.setRenderTarget(null);
+    this.renderer.setViewport(0, 0, this.canvas.clientWidth || globalThis.innerWidth, this.canvas.clientHeight || globalThis.innerHeight);
+    if (!background) {
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+    const autoClear = this.renderer.autoClear;
+    this.renderer.autoClear = false;
+    this.renderer.clear();
+    this.renderer.render(background, this.cameraBackgroundCamera);
+    this.renderer.clearDepth();
+    this.renderer.render(this.scene, this.camera);
+    this.renderer.autoClear = autoClear;
+  }
 
   private ingestSpatialCamera(time: number): void {
     const mode = this.latestSpatialFrame?.capabilities.activeMode ?? 'off';
@@ -1226,96 +1358,157 @@ export class SpatialScene {
   }
 
   private emitHandFrame(frame: HandVisualFrame | null): void {
-    this.handVisualFrame = frame ? { ...frame, secondaryLandmarks: this.secondaryHandLandmarks } : null;
-    this.hooks.onHandFrame(this.handVisualFrame);
+    this.handVisualFrame = frame;
+    this.hooks.onHandFrame(frame);
   }
 
   private updateHandTracking(): void {
     if (this.vrActive && this.vrPointer) return;
     if (!this.hooks.handTracker.active || !this.rearCamera.ready) {
-      this.secondaryHandLandmarks = [];
-      if (!this.vrPointer) this.finishHandDrag(false);
-      this.handInteraction.reset();
-      this.smoothedHand = null;
-      this.lastHandUpdateTime = 0;
+      this.finishHandDrag(false);
+      this.handInteractions.forEach((interaction) => interaction.reset());
+      this.handInteractions.clear();
+      this.smoothedHands.clear();
+      this.primaryHandId = null;
       this.emitHandFrame(null);
       return;
     }
     const now = performance.now();
     const result = this.hooks.handTracker.detect(this.rearCamera.video);
-    this.secondaryHandLandmarks = result.landmarks[1] ?? [];
     this.rearCamera.recordFrameCost(performance.now() - now);
     const arms = this.hooks.armTracker.active ? this.hooks.armTracker.detect(this.rearCamera.video, now) : [];
-    const landmarks = result.landmarks[0] ?? [];
-    const tip = landmarks[8];
-    if (!tip) {
-      if (!this.vrPointer) this.finishHandDrag(false);
-      this.handInteraction.reset();
-      this.smoothedHand = null;
-      this.lastHandUpdateTime = 0;
-      this.emitHandFrame(arms.length ? { x: 0, y: 0, pinching: false, progress: 0, cursor: false, landmarks, arms } : null);
-      return;
-    }
     const width = this.canvas.clientWidth || globalThis.innerWidth;
     const height = this.canvas.clientHeight || globalThis.innerHeight;
     const camera = { width: this.rearCamera.video.videoWidth || width, height: this.rearCamera.video.videoHeight || height };
-    const viewport = { width, height };
-    const mapped = mapCameraLandmarkToViewport(tip, camera, viewport) ?? { x: (1 - tip.x) * width, y: tip.y * height };
-    const handDelta = this.lastHandUpdateTime ? Math.min((now - this.lastHandUpdateTime) / 1000, 0.25) : 1 / 60;
-    this.lastHandUpdateTime = now;
-    if (!this.smoothedHand) this.smoothedHand = mapped;
-    const blend = 1 - Math.exp(-handDelta * (16 - this.settings.handSmoothing * 12));
-    const x = this.smoothedHand.x + (mapped.x - this.smoothedHand.x) * blend;
-    const y = this.smoothedHand.y + (mapped.y - this.smoothedHand.y) * blend;
-    this.smoothedHand = { x, y };
+    const viewport = { width: this.vrActive ? width / 2 : width, height };
+    const fit = this.currentEnvironment === 'camera' ? 'contain' : 'cover';
+    const mirror = this.currentEnvironment !== 'camera';
+    const screenAngle = currentScreenAngle();
+    const seen = new Set<number>();
+    const visualHands: Array<HandVisualObservation & {
+      tip: { x: number; y: number } | null;
+      pinchDistance: number | null;
+      delta: number;
+    }> = [];
 
-    const secondTip = result.landmarks[1]?.[8];
-    const secondMapped = secondTip ? mapCameraLandmarkToViewport(secondTip, camera, viewport) : null;
-    const bothPinching = (result.pinchDistances[0] ?? Infinity) <= 0.075 && (result.pinchDistances[1] ?? Infinity) <= 0.075;
-    if (secondMapped && !this.hooks.keyboard.isOpen && !this.spatialInput.isOpen && (this.twoHandResizing || bothPinching)) {
-      const distance = Math.hypot(mapped.x - secondMapped.x, mapped.y - secondMapped.y);
-      if (this.twoHandResizing && this.drag) {
-        this.updateHandPinchResize(distance);
-      } else if (!this.handDragging) {
-        const midpoint = { x: (mapped.x + secondMapped.x) / 2, y: (mapped.y + secondMapped.y) / 2 };
-        this.updateRayAt(midpoint.x, midpoint.y);
-        const picked = this.pickWindow();
-        if (picked && !picked.window.state.pinned && distance > 40) {
-          this.focusWindow(picked.window.state.id);
-          this.startWindowDrag(picked.window, 'resize', midpoint.x, midpoint.y, -2);
-          if (this.drag) this.drag.startPinchDistance = distance;
-          this.twoHandResizing = true;
-          this.suppressHandActivation = true;
-        }
-      }
-      this.handInteraction.reset();
-      this.emitHandFrame({ x, y, pinching: result.pinching, progress: 0, cursor: !this.vrActive, landmarks, arms });
+    for (const observation of result.hands) {
+      seen.add(observation.id);
+      const previous = this.smoothedHands.get(observation.id);
+      const delta = previous ? Math.min(Math.max((now - previous.lastUpdate) / 1000, 1 / 240), 0.25) : 1 / 60;
+      const blend = 1 - Math.exp(-delta * (16 - this.settings.handSmoothing * 12));
+      const landmarks = observation.landmarks.map((point, index): HandVisualPoint => {
+        const old = previous?.landmarks[index];
+        if (!old) return { ...point };
+        const z = point.z === undefined ? old.z : old.z === undefined ? point.z : old.z + (point.z - old.z) * blend;
+        return {
+          x: old.x + (point.x - old.x) * blend,
+          y: old.y + (point.y - old.y) * blend,
+          z,
+          visibility: point.visibility,
+        };
+      });
+      this.smoothedHands.set(observation.id, { landmarks, lastUpdate: now });
+      const tip = landmarks[8];
+      const mappedTip = tip ? mapCameraLandmarkToViewport(tip, camera, viewport, fit, screenAngle, mirror) : null;
+      visualHands.push({
+        id: observation.id,
+        handedness: observation.handedness,
+        landmarks,
+        pinching: observation.pinching,
+        tip: mappedTip ?? (tip ? { x: (mirror ? 1 - tip.x : tip.x) * viewport.width, y: tip.y * viewport.height } : null),
+        pinchDistance: observation.pinchDistance,
+        delta,
+      });
+    }
+    for (const id of this.smoothedHands.keys()) if (!seen.has(id)) this.smoothedHands.delete(id);
+    for (const id of this.handInteractions.keys()) if (!seen.has(id)) this.handInteractions.delete(id);
+
+    const hands = visualHands.map((hand) => ({
+      id: hand.id,
+      handedness: hand.handedness,
+      landmarks: hand.landmarks,
+      pinching: hand.pinching,
+    }));
+    if (!visualHands.length) {
+      this.finishHandDrag(false);
+      this.primaryHandId = null;
+      this.emitHandFrame(null);
       return;
     }
-    if (this.twoHandResizing) this.finishHandDrag(false);
+    if (this.pointers.size > 0 || this.vrPointer) {
+      this.finishHandDrag(false);
+      this.handInteractions.forEach((interaction) => interaction.reset());
+      this.emitHandFrame({ x: 0, y: 0, pinching: false, progress: 0, cursor: false, hands, arms });
+      return;
+    }
+
+    const primary = visualHands.find((hand) => hand.id === this.primaryHandId) ?? visualHands[0];
+    this.primaryHandId = primary.id;
+    if (!primary.tip) {
+      this.finishHandDrag(false);
+      this.handInteractions.forEach((interaction) => interaction.reset());
+      this.emitHandFrame({ x: 0, y: 0, pinching: primary.pinching, progress: 0, cursor: false, hands, arms });
+      return;
+    }
+    const { x, y } = primary.tip;
+    const second = visualHands.find((hand) => hand.id !== primary.id && hand.tip);
+    const bothPinching = visualHands.length >= 2 && visualHands.filter((hand) => hand.pinching).length >= 2;
+
+    if (this.twoHandResizing) {
+      if (bothPinching && second?.tip) this.updateHandPinchResize(Math.hypot(x - second.tip.x, y - second.tip.y));
+      else this.finishHandDrag(false);
+    }
+    if (!this.twoHandResizing && bothPinching && second?.tip && !this.hooks.keyboard.isOpen && !this.spatialInput.isOpen && !this.handDragging) {
+      const distance = Math.hypot(x - second.tip.x, y - second.tip.y);
+      const midpoint = { x: (x + second.tip.x) / 2, y: (y + second.tip.y) / 2 };
+      if (distance > 40 && this.updateRayAt(midpoint.x, midpoint.y)) {
+        const picked = this.pickWindow();
+        if (picked && !picked.window.state.pinned) {
+          this.focusWindow(picked.window.state.id);
+          this.startWindowDrag(picked.window, 'resize', midpoint.x, midpoint.y, -2);
+          if (this.drag) {
+            this.drag.startPinchDistance = distance;
+            this.drag.handPinchDistance = distance;
+            this.twoHandResizing = true;
+            this.suppressHandActivation = true;
+          }
+        }
+      }
+    }
+    if (this.twoHandResizing) {
+      this.handInteractions.forEach((interaction) => interaction.reset());
+      this.emitHandFrame({ x, y, pinching: primary.pinching, progress: 0, cursor: false, hands, arms });
+      return;
+    }
 
     if (this.suppressHandActivation) {
-      const stillPinching = result.pinching || (result.pinchDistances[1] ?? Infinity) <= 0.075;
-      this.handInteraction.reset();
-      this.emitHandFrame({ x, y, pinching: stillPinching, progress: 0, cursor: true, landmarks, arms });
+      const stillPinching = visualHands.some((hand) => hand.pinching);
+      this.handInteractions.forEach((interaction) => interaction.reset());
+      this.emitHandFrame({ x, y, pinching: stillPinching, progress: 0, cursor: false, hands, arms });
       if (stillPinching) return;
       this.suppressHandActivation = false;
     }
-    const frame = this.handInteraction.update(x, y, result.pinching, handDelta);
-    this.emitHandFrame({ x, y, pinching: frame.pinching, progress: frame.progress, cursor: !this.vrActive, landmarks, arms });
-    if (this.vrActive) {
-      if (!this.gamepadEngaged) this.updateVrHandHover(x, y);
-      if (frame.activate && !this.gamepadEngaged) {
-        this.activateHandAt(x, y);
-        if (this.drag?.action === 'resize') this.drag.handPinchDistance = result.pinchDistance ?? undefined;
-      } else if (frame.pinching && !this.gamepadEngaged) this.updateHandManipulation(x, y, result.pinchDistance);
-      else if (!this.gamepadEngaged) this.finishHandDrag();
-      return;
+
+    let interaction = this.handInteractions.get(primary.id);
+    if (!interaction) {
+      interaction = new HandInteractionController();
+      interaction.configure({ dwellTime: this.settings.dwellTime, movementThreshold: 20 });
+      this.handInteractions.set(primary.id, interaction);
     }
+    this.handInteractions.forEach((candidate, id) => {
+      if (id !== primary.id) candidate.reset();
+    });
+    const frame = interaction.update(x, y, primary.pinching, primary.delta);
+    const cursor = !this.vrActive && x >= 0 && x <= width && y >= 0 && y <= height;
+    this.emitHandFrame({ x, y, pinching: frame.pinching, progress: frame.progress, cursor, hands, arms });
+    if (this.vrActive && !this.gamepadEngaged) this.updateVrHandHover(x, y);
     if (frame.activate && !this.gamepadEngaged) {
       this.activateHandAt(x, y);
-      if (this.drag?.pointerId === -2 && this.drag.action === 'resize') this.drag.handPinchDistance = result.pinchDistance ?? undefined;
-    } else if (frame.pinching && !this.gamepadEngaged) this.updateHandManipulation(x, y, result.pinchDistance);
+      if (this.drag?.pointerId === -2 && this.drag.action === 'resize' && primary.pinchDistance !== null && primary.pinchDistance > 0) {
+        this.drag.startPinchDistance = primary.pinchDistance;
+        this.drag.handPinchDistance = primary.pinchDistance;
+      }
+    } else if (frame.pinching && !this.gamepadEngaged) this.updateHandManipulation(x, y, primary.pinchDistance);
     else if (!this.gamepadEngaged) this.finishHandDrag();
   }
 
@@ -1352,7 +1545,7 @@ export class SpatialScene {
 
   private activateSpatialAt(x: number, y: number, pointerId: number, event: PointerEvent | undefined, immediate: boolean): void {
     if (this.drag && !this.handDragging) return;
-    this.updateRayAt(x, y);
+    if (!this.updateRayAt(x, y)) return;
     if (this.hooks.keyboard.isOpen) {
       const target = this.hooks.keyboard.keyboard.pick(this.raycaster);
       if (target) target.action();
@@ -1419,7 +1612,12 @@ export class SpatialScene {
   }
 
   private updateVrHandHover(x: number, y: number): void {
-    this.updateRayAt(x, y);
+    if (!this.updateRayAt(x, y)) {
+      this.clearHoveredWindow();
+      this.taskbar.hover(-1, -1);
+      this.spatialInput.clearHover();
+      return;
+    }
     if (this.hooks.keyboard.isOpen) {
       this.clearHoveredWindow();
       this.taskbar.hover(-1, -1);
@@ -1559,7 +1757,7 @@ export class SpatialScene {
     } else if (drag.action === 'depth') {
       this.windowManager.applyManipulation({ depth: drag.startPosition.z + (drag.start.y - y) * 0.012 - drag.window.state.position.z, dt });
     } else {
-      this.updateRayAt(x, y);
+      if (!this.updateRayAt(x, y)) return;
       const intersection = this.raycaster.ray.intersectPlane(drag.plane, new Vector3());
       if (!intersection) return;
       intersection.add(drag.offset);
@@ -1581,15 +1779,14 @@ export class SpatialScene {
     const startDistance = drag.startPinchDistance ?? drag.handPinchDistance;
     if (!startDistance || startDistance < 0.001) return;
     const ratio = MathUtils.clamp(distance / startDistance, 0.55, 1.8);
-    const width = drag.startPinchDistance ? drag.startSize.width * ratio : drag.window.state.size.width * ratio;
-    const height = drag.startPinchDistance ? drag.startSize.height * ratio : drag.window.state.size.height * ratio;
+    const width = drag.startSize.width * ratio;
+    const height = drag.startSize.height * ratio;
     this.windowManager.applyManipulation({
       width: width - drag.window.state.size.width,
       height: height - drag.window.state.size.height,
       uniform: true,
       dt,
     });
-    drag.handPinchDistance = distance;
   }
 
   private finishHandDrag(activateContent = true): void {
@@ -1623,25 +1820,27 @@ export class SpatialScene {
     this.updateRayAt(event.clientX, event.clientY);
   }
 
-  private updateRayAt(x: number, y: number): void {
+  private updateRayAt(x: number, y: number): boolean {
     const bounds = this.canvas.getBoundingClientRect();
-    const localX = Math.max(0, Math.min(bounds.width, x - bounds.left));
-    const localY = Math.max(0, Math.min(bounds.height, y - bounds.top));
+    const localX = x - bounds.left;
+    const localY = y - bounds.top;
+    if (bounds.width <= 0 || bounds.height <= 0 || localX < 0 || localY < 0 || localX > bounds.width || localY > bounds.height) return false;
     this.pointerNdc.set((localX / bounds.width) * 2 - 1, -(localY / bounds.height) * 2 + 1);
     if (!this.vrActive) {
       this.raycaster.setFromCamera(this.pointerNdc, this.camera);
-      return;
+      return true;
     }
     const eyeWidth = bounds.width / 2;
     const rightEye = localX >= eyeWidth;
     const eye = undoLensDistortion(
       rightEye ? (localX - eyeWidth) / eyeWidth : localX / eyeWidth,
       localY / bounds.height,
-      this.settings.distortion,
+      this.currentEnvironment === 'camera' ? 0 : this.settings.distortion,
     );
     const pointer = rightEye ? this.pointerNdcRight : this.pointerNdc;
     pointer.set(eye.u * 2 - 1, -(eye.v * 2 - 1));
     this.raycaster.setFromCamera(pointer, rightEye ? this.stereo.rightCamera : this.stereo.leftCamera);
+    return true;
   }
 
   private pickWindow(): { window: SpatialWindow; uv: Vector2 } | null {
