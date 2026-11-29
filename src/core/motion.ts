@@ -229,7 +229,7 @@ export class MotionController {
   }
 
   private handleMotion = (event: DeviceMotionEvent): void => {
-    if (!this.gyroListening) return;
+    if (!this.gyroListening || !this.hasReading) return;
     const rate = event.rotationRate;
     const timestamp = event.timeStamp;
     if (!rate || !Number.isFinite(timestamp)) return;
@@ -241,7 +241,7 @@ export class MotionController {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
     if (this.lastGyroTimestamp !== null && timestamp <= this.lastGyroTimestamp) return;
     this.applyScreenOrientation(screenAngle);
-    this.gyroFrameQuaternion.copy(this.calibration).multiply(this.screenQuaternion).multiply(SCREEN_TRANSFORM);
+    this.gyroFrameQuaternion.copy(this.calibration).multiply(this.deviceQuaternion);
     this.gyroVector.set(x, y, z).applyQuaternion(this.gyroFrameQuaternion);
     this.lastGyroTimestamp = timestamp;
     const sample: GyroSample = {

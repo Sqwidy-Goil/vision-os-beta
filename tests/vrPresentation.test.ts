@@ -44,6 +44,30 @@ describe('VR presentation shaders', () => {
     stereo.dispose();
   });
 
+  it('preserves the hand overlay when no camera background is available', () => {
+    const autoClearStates: boolean[] = [];
+    const render = vi.fn();
+    const renderer = {
+      autoClear: true,
+      setScissorTest: vi.fn(),
+      setRenderTarget: vi.fn(),
+      setViewport: vi.fn(),
+      clear: vi.fn(),
+      clearDepth: vi.fn(),
+      render,
+    } as unknown as WebGLRenderer;
+    render.mockImplementation(() => autoClearStates.push(renderer.autoClear));
+    const stereo = new StereoRenderer(renderer);
+    const scene = new Scene();
+    const overlay = new Scene();
+
+    stereo.render(scene, new Vector3(), new Quaternion(), null, overlay);
+
+    expect(autoClearStates.slice(0, 4)).toEqual([false, false, false, false]);
+    expect(autoClearStates.at(-1)).toBe(true);
+    stereo.dispose();
+  });
+
   it('renders the hand overlay through each eye camera', () => {
     const render = vi.fn();
     const renderer = {

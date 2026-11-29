@@ -174,7 +174,6 @@ export class SpatialHands {
       rig.lastSeen = now;
       usedRigs.add(rig);
       const points = observation.landmarks.map((point) => {
-        if ((point.visibility ?? 1) < 0.2) return null;
         const mapped = mapCameraLandmarkToViewport(point, camera, viewport, fit, sourceAngle, mirror);
         if (!mapped) return null;
         const depth = Math.max(-0.14, Math.min(0.14, (point.z ?? 0) * 0.35));

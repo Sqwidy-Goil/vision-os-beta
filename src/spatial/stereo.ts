@@ -176,8 +176,8 @@ export class StereoRenderer {
     this.renderer.setScissorTest(false);
     this.renderer.setRenderTarget(this.leftTarget);
     this.renderer.clear();
+    this.renderer.autoClear = false;
     if (background) {
-      this.renderer.autoClear = false;
       this.renderer.render(background, this.compositeCamera);
       this.renderer.clearDepth();
     }
@@ -186,8 +186,8 @@ export class StereoRenderer {
     this.renderer.autoClear = autoClear;
     this.renderer.setRenderTarget(this.rightTarget);
     this.renderer.clear();
+    this.renderer.autoClear = false;
     if (background) {
-      this.renderer.autoClear = false;
       this.renderer.render(background, this.compositeCamera);
       this.renderer.clearDepth();
     }

@@ -36,10 +36,10 @@ export function normalizeScreenAngle(angle: number): number {
 }
 
 export function currentScreenAngle(): number {
-  const orientationAngle = globalThis.screen?.orientation?.angle;
-  if (typeof orientationAngle === 'number' && Number.isFinite(orientationAngle)) return normalizeScreenAngle(orientationAngle);
   const legacyAngle = (globalThis as typeof globalThis & { orientation?: number }).orientation;
   if (typeof legacyAngle === 'number' && Number.isFinite(legacyAngle)) return normalizeScreenAngle(legacyAngle);
+  const orientationAngle = globalThis.screen?.orientation?.angle;
+  if (typeof orientationAngle === 'number' && Number.isFinite(orientationAngle)) return normalizeScreenAngle(orientationAngle);
   const orientationType = globalThis.screen?.orientation?.type;
   if (orientationType === 'landscape-primary') return 90;
   if (orientationType === 'landscape-secondary') return 270;

@@ -212,6 +212,22 @@ describe('rigged spatial hands', () => {
     hands.destroy();
   });
 
+  it('renders MediaPipe hand landmarks when visibility is reported as zero', async () => {
+    const hands = await loadedHands();
+    const landmarks = hand().map((point) => ({ ...point, visibility: 0 }));
+    hands.update(
+      { hands: [{ id: 1, handedness: 'Right', landmarks, pinching: false }] },
+      new Quaternion(),
+      new Vector3(),
+      { width: 800, height: 600 },
+      { width: 640, height: 480 },
+      70,
+    );
+    expect(hands.group.visible).toBe(true);
+    expect(hands.group.getObjectByName('hand-slot-0')?.visible).toBe(true);
+    hands.destroy();
+  });
+
   it('applies the selected realistic skin material', async () => {
     const hands = await loadedHands();
     hands.setColor('brown');

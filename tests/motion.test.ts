@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Vector3 } from 'three';
+import { currentScreenAngle } from '../src/core/cameraPresentation';
 import { MotionController, type GyroSample } from '../src/core/motion';
 
 type RotationRate = { alpha: number | null; beta: number | null; gamma: number | null };
@@ -94,12 +96,16 @@ describe('MotionController gyro samples', () => {
     const samples: GyroSample[] = [];
     const motion = createMotion();
     await motion.enable({ gyro: true, onGyro: (sample) => samples.push(sample) });
+    emitMotion(50, { alpha: 1, beta: 2, gamma: 3 });
+    expect(motion.latestGyroSample).toBeNull();
+    expect(samples).toHaveLength(0);
+    emitOrientation(0, 90, 0);
 
     emitMotion(100, { alpha: 30, beta: 60, gamma: 90 });
     const first = motion.latestGyroSample;
     expect(first?.angularVelocity.x).toBeCloseTo(Math.PI / 3);
-    expect(first?.angularVelocity.y).toBeCloseTo(Math.PI / 6);
-    expect(first?.angularVelocity.z).toBeCloseTo(-Math.PI / 2);
+    expect(first?.angularVelocity.y).toBeCloseTo(Math.PI / 2);
+    expect(first?.angularVelocity.z).toBeCloseTo(Math.PI / 6);
 
     emitMotion(100, { alpha: 0, beta: 0, gamma: 0 });
     emitMotion(99, { alpha: 0, beta: 0, gamma: 0 });
@@ -120,16 +126,40 @@ describe('MotionController gyro samples', () => {
     expect(motion.gyroEnabled).toBe(false);
   });
 
-  it('rotates gyroscope samples into landscape screen axes', async () => {
+  it('keeps calibrated gyroscope rates in camera axes', async () => {
     const motion = createMotion();
     setScreenAngle(90);
     await motion.enable({ gyro: true });
+    emitOrientation(0, 90, 0);
 
-    emitMotion(100, { alpha: 30, beta: 60, gamma: 90 });
-    const sample = motion.latestGyroSample;
-    expect(sample?.angularVelocity.x).toBeCloseTo(Math.PI / 6);
-    expect(sample?.angularVelocity.y).toBeCloseTo(-Math.PI / 3);
-    expect(sample?.angularVelocity.z).toBeCloseTo(-Math.PI / 2);
+    emitMotion(100, { alpha: 10, beta: 0, gamma: 0 });
+    expect(motion.latestGyroSample?.angularVelocity.x).toBeCloseTo(0);
+    expect(motion.latestGyroSample?.angularVelocity.y).toBeCloseTo(0);
+    expect(motion.latestGyroSample?.angularVelocity.z).toBeCloseTo(Math.PI / 18);
+
+    emitMotion(101, { alpha: 0, beta: 0, gamma: 10 });
+    expect(motion.latestGyroSample?.angularVelocity.x).toBeCloseTo(0);
+    expect(motion.latestGyroSample?.angularVelocity.y).toBeCloseTo(Math.PI / 18);
+    expect(motion.latestGyroSample?.angularVelocity.z).toBeCloseTo(0);
+  });
+
+  it.each([90, 270])('keeps signed head-turn directions at screen angle %i', async (angle) => {
+    const motion = createMotion();
+    setScreenAngle(angle);
+    await motion.enable({ gyro: true, landscapeOnly: true });
+    emitOrientation(0, 90, 0);
+    const forward = (): Vector3 => new Vector3(0, 0, -1).applyQuaternion(motion.getTarget()!);
+
+    expect(forward().x).toBeCloseTo(0, 8);
+    expect(forward().y).toBeCloseTo(0, 8);
+    emitOrientation(10, 90, 0);
+    expect(forward().x).toBeLessThan(-0.05);
+    emitOrientation(-10, 90, 0);
+    expect(forward().x).toBeGreaterThan(0.05);
+    emitOrientation(0, 100, 0);
+    expect(forward().y).toBeGreaterThan(0.05);
+    emitOrientation(0, 80, 0);
+    expect(forward().y).toBeLessThan(-0.05);
   });
 
   it('rotates the view when the head turns in landscape', async () => {
@@ -165,14 +195,16 @@ describe('MotionController gyro samples', () => {
     expect(motion.getTarget()).not.toBeNull();
   });
 
-  it('uses the legacy iPhone orientation angle when the modern angle is unavailable', async () => {
-    vi.stubGlobal('screen', { orientation: { type: 'portrait-primary' } });
+  it('prefers the reliable legacy iPhone angle when Safari swaps landscape axes', async () => {
+    vi.stubGlobal('screen', { orientation: { angle: 270, type: 'landscape-primary' } });
     vi.stubGlobal('orientation', 90);
+    expect(currentScreenAngle()).toBe(90);
     const motion = createMotion();
     await motion.enable({ landscapeOnly: true });
 
     emitOrientation(0, 90, 0);
     expect(motion.hasData).toBe(true);
+    expect(motion.getTarget()).not.toBeNull();
   });
 
   it('preserves the calibrated forward direction when the screen rotates', async () => {
