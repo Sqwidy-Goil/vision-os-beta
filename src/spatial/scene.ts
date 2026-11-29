@@ -4,7 +4,6 @@ import {
   BackSide,
   BufferAttribute,
   BufferGeometry,
-  CanvasTexture,
   Color,
   Euler,
   Group,
@@ -33,8 +32,7 @@ import {
   WebGLRenderer,
 } from 'three';
 import type { CameraSource, RearCamera } from '../core/camera';
-import { calculateCameraPresentation, orientCameraDimensions, viewportPointToNdc } from '../core/cameraPresentation';
-import { drawCameraFrame } from '../core/cameraFrame';
+import { orientCameraDimensions, viewportPointToNdc } from '../core/cameraPresentation';
 import { getInterfacePalette } from '../core/theme';
 import { uiSound } from '../core/uiSound';
 import type { GamepadSummary } from '../core/deviceCapabilities';
@@ -60,6 +58,7 @@ import { restoreWindowState } from './windowState';
 import { avoidObservedObstacles, type OccupiedWindowPose } from './placement';
 import { CompanionClient } from './companion/client';
 import type { CompanionClientStatus } from './companion/types';
+import { CameraAnalysisClient } from '../services/cameraAnalysis';
 
 type SceneHooks = SpatialSceneOptions;
 
@@ -174,6 +173,8 @@ export interface SpatialSceneOptions {
   requestDeviceAccess?: () => Promise<void>;
   getDeviceStatus?: () => string;
   getPanoramaUrl: (id: EnvironmentId) => string | undefined;
+  ensurePanoramaUrl?: (id: EnvironmentId) => Promise<string | undefined>;
+  releasePanoramaUrls?: () => void;
   armTracker: ArmTracker;
   rearCamera: RearCamera;
   getHandCamera: () => CameraSource;
@@ -240,13 +241,9 @@ export class SpatialScene {
   private readonly intelligence = new SpatialIntelligence();
   private readonly companionClient: CompanionClient;
   private readonly environmentRenderer = new EnvironmentRenderer();
-  private readonly frameCanvas = document.createElement('canvas');
-  private readonly frameContext: CanvasRenderingContext2D | null;
-  private readonly passthroughCanvas = document.createElement('canvas');
-  private readonly passthroughContext: CanvasRenderingContext2D | null;
-  private passthroughTexture: CanvasTexture | null = null;
-  private lastPassthroughSnapshot = 0;
-  private cameraBackgroundSource: 'video' | 'frozen' | null = null;
+  private readonly cameraAnalysis: CameraAnalysisClient;
+  private videoTexture: VideoTexture | null = null;
+  private stopCameraFrameListener: (() => void) | null = null;
   private latestSpatialFrame: SpatialFrame | null = null;
   private lastSpatialFrameIngest = 0;
   private readonly spatialInput = new SpatialInput();
@@ -290,6 +287,7 @@ export class SpatialScene {
   private yaw = 0;
   private pitch = 0;
   private animationFrame = 0;
+  private spatialAnalysisTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
   private vrActive = false;
   private pixelRatio = 1;
@@ -328,10 +326,8 @@ export class SpatialScene {
     this.maxPixelRatio = Math.min(globalThis.devicePixelRatio || 1, settings.quality === 'high' ? 2 : 1.5);
     this.pixelRatio = settings.quality === 'low' ? 0.8 : this.maxPixelRatio;
     this.stereo = new StereoRenderer(this.renderer);
-    this.frameCanvas.width = 320;
-    this.frameCanvas.height = 180;
-    this.frameContext = this.frameCanvas.getContext('2d', { willReadFrequently: true });
-    this.passthroughContext = this.passthroughCanvas.getContext('2d');
+    this.cameraAnalysis = new CameraAnalysisClient((message) => this.hooks.notify(message));
+    this.stopCameraFrameListener = rearCamera.addFrameListener(() => this.handleCameraFrame());
     this.windowManager = new WindowManager({
       createWindow: (state) => {
         const window = new SpatialWindow(state, this.hooks.getDefinition(state.appId)!, this.windowHooks(), this.domLayer);
@@ -379,9 +375,12 @@ export class SpatialScene {
     canvas.addEventListener('pointercancel', this.handlePointerUp);
     canvas.addEventListener('wheel', this.handleWheel, { passive: false });
     canvas.addEventListener('contextmenu', this.preventContextMenu);
+    canvas.addEventListener('webglcontextlost', this.handleContextLost);
+    canvas.addEventListener('webglcontextrestored', this.handleContextRestored);
     this.resize();
     this.applySettings(settings);
     this.animationFrame = requestAnimationFrame(this.animate);
+    this.spatialAnalysisTimer = setInterval(() => this.ingestSpatialCamera(performance.now()), 100);
   }
 
   openApp(appId: string): SpatialWindow | null {
@@ -433,6 +432,7 @@ export class SpatialScene {
     window.instance.resume?.();
     this.windowManager.focus(id);
     window.instance.activate?.();
+    this.canvas.setAttribute('aria-label', `${window.definition.name} focused. ${this.vrActive ? 'Use hand pointing and pinch to interact.' : 'Use Tab to reach window controls or point and click.'}`);
   }
 
   listWindows(): WindowState[] {
@@ -606,6 +606,8 @@ export class SpatialScene {
     this.smoothedHands.clear();
     this.emitHandFrame(null);
     if (active) {
+      this.yaw = 0;
+      this.pitch = 0;
       this.handOverlayScene.add(this.spatialHands.group);
       this.taskbar.setMode('follow');
       this.taskbar.setVisible(true);
@@ -624,6 +626,11 @@ export class SpatialScene {
     }
     this.setPixelRatio(active ? Math.min(this.pixelRatio, 1.05) : this.settings.quality === 'low' ? 0.8 : this.maxPixelRatio);
     this.resize();
+    const focused = this.listWindows()[0];
+    const focusedName = this.windows.get(focused?.id ?? '')?.definition.name;
+    this.canvas.setAttribute('aria-label', focusedName
+      ? `${focusedName} focused. ${active ? 'Use hand pointing and pinch to interact.' : 'Use Tab to reach window controls or point and click.'}`
+      : active ? 'Cardboard VR workspace controlled only by hands' : 'Interactive 3D spatial workspace');
   }
 
   isVrActive(): boolean {
@@ -755,6 +762,7 @@ export class SpatialScene {
       requestText: (options) => this.requestText(options),
       requestConfirm: (message) => this.requestConfirm(message),
       openSharedFile: (appId, file) => this.hooks.openSharedFile(appId, file),
+      openApp: (appId) => this.openOrFocusApp(appId),
       isVrActive: () => this.vrActive,
       confirm: this.hooks.confirm,
       getSettings: () => this.settings,
@@ -942,17 +950,23 @@ export class SpatialScene {
   dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.animationFrame);
+    if (this.spatialAnalysisTimer !== null) clearInterval(this.spatialAnalysisTimer);
+    this.spatialAnalysisTimer = null;
     this.canvas.removeEventListener('pointerdown', this.handlePointerDown);
     this.canvas.removeEventListener('pointermove', this.handlePointerMove);
     this.canvas.removeEventListener('pointerup', this.handlePointerUp);
     this.canvas.removeEventListener('pointercancel', this.handlePointerUp);
     this.canvas.removeEventListener('wheel', this.handleWheel);
     this.canvas.removeEventListener('contextmenu', this.preventContextMenu);
+    this.canvas.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.canvas.removeEventListener('webglcontextrestored', this.handleContextRestored);
+    this.stopCameraFrameListener?.();
+    this.cameraAnalysis.dispose();
     this.environmentGeneration += 1;
-    if (this.environmentTexture !== this.passthroughTexture) this.environmentTexture?.dispose();
+    if (this.environmentTexture !== this.videoTexture) this.environmentTexture?.dispose();
     this.environmentTexture = null;
-    this.passthroughTexture?.dispose();
-    this.passthroughTexture = null;
+    this.videoTexture?.dispose();
+    this.videoTexture = null;
     for (const state of this.windowManager.list()) {
       const window = this.windows.get(state.id);
       window?.instance.suspend?.();
@@ -992,13 +1006,12 @@ export class SpatialScene {
 
   private buildEnvironment(environment: EnvironmentId): void {
     const generation = ++this.environmentGeneration;
-    if (this.environmentTexture !== this.passthroughTexture) this.environmentTexture?.dispose();
+    if (this.environmentTexture !== this.videoTexture) this.environmentTexture?.dispose();
     this.environmentTexture = null;
     this.cameraBackgroundMaterial.uniforms.tVideo.value = null;
     this.panorama = null;
     this.cameraEnvironmentReady = false;
     this.cameraBackgroundKey = '';
-    this.cameraBackgroundSource = null;
     this.environment.rotation.set(0, 0, 0);
     this.environment.traverse((object) => {
       if (object instanceof Mesh || object instanceof Points) {
@@ -1012,43 +1025,52 @@ export class SpatialScene {
     this.scene.background = environment === 'camera' ? null : colors.background;
     this.scene.fog = null;
     this.renderer.setClearColor(colors.background);
+    if (!environment.startsWith('custom:')) this.hooks.releasePanoramaUrls?.();
 
     if (environment === 'camera') {
-      if (this.rearCamera.ready) {
-        const texture = new VideoTexture(this.rearCamera.video);
-        texture.colorSpace = SRGBColorSpace;
-        texture.minFilter = LinearFilter;
-        texture.magFilter = LinearFilter;
-        texture.generateMipmaps = false;
-        this.environmentTexture = texture;
-        this.cameraBackgroundSource = 'video';
-      } else if (this.passthroughTexture) {
-        this.environmentTexture = this.passthroughTexture;
-        this.cameraBackgroundSource = 'frozen';
-      }
-      this.cameraEnvironmentReady = this.cameraBackgroundSource !== null;
-      this.cameraBackgroundMaterial.uniforms.tVideo.value = this.environmentTexture;
+      this.ensureVideoTexture();
+      this.environmentTexture = this.videoTexture;
+      this.cameraEnvironmentReady = this.videoTexture !== null;
+      this.cameraBackgroundMaterial.uniforms.tVideo.value = this.videoTexture;
       if (this.cameraEnvironmentReady) this.updateCameraBackground();
       return;
     }
 
-    const url = environment === 'venice' || environment === 'loft'
-      ? PANORAMA_URLS[environment]
-      : this.hooks.getPanoramaUrl(environment);
-    if (!url) {
-      if (environment.startsWith('custom:')) this.hooks.notify('This panorama is not available on this device.');
-      return;
-    }
-    this.textureLoader.load(url, (texture) => {
-      if (generation !== this.environmentGeneration || this.currentEnvironment !== environment) {
-        texture.dispose();
+    const loadPanorama = (url: string): void => {
+      this.textureLoader.load(url, (texture) => {
+        if (generation !== this.environmentGeneration || this.currentEnvironment !== environment) {
+          texture.dispose();
+          return;
+        }
+        this.environmentTexture = texture;
+        this.addPanorama(texture);
+      }, undefined, () => {
+        if (generation === this.environmentGeneration) this.hooks.notify('Could not load this 360 panorama.');
+      });
+    };
+
+    if (environment.startsWith('custom:')) {
+      const cached = this.hooks.getPanoramaUrl(environment);
+      if (cached) {
+        loadPanorama(cached);
         return;
       }
-      this.environmentTexture = texture;
-      this.addPanorama(texture);
-    }, undefined, () => {
-      if (generation === this.environmentGeneration) this.hooks.notify('Could not load this 360 panorama.');
-    });
+      if (!this.hooks.ensurePanoramaUrl) {
+        this.hooks.notify('This panorama is not available on this device.');
+        return;
+      }
+      void this.hooks.ensurePanoramaUrl(environment).then((url) => {
+        if (generation !== this.environmentGeneration || this.currentEnvironment !== environment) return;
+        if (url) loadPanorama(url);
+        else this.hooks.notify('This panorama is not available on this device.');
+      }).catch(() => {
+        if (generation === this.environmentGeneration) this.hooks.notify('Could not load this 360 panorama.');
+      });
+      return;
+    }
+
+    const url = environment === 'venice' || environment === 'loft' ? PANORAMA_URLS[environment] : undefined;
+    if (url) loadPanorama(url);
   }
 
   private addPanorama(texture: Texture): void {
@@ -1067,37 +1089,42 @@ export class SpatialScene {
     this.panorama = panorama;
   }
 
+  private handleCameraFrame(): void {
+    if (this.currentEnvironment !== 'camera' || document.visibilityState === 'hidden') return;
+    if (!this.videoTexture) this.ensureVideoTexture();
+    if (this.videoTexture) this.videoTexture.needsUpdate = true;
+    this.updateCameraBackground();
+  }
+
+  private ensureVideoTexture(): VideoTexture | null {
+    if (this.videoTexture) return this.videoTexture;
+    const video = this.rearCamera.video;
+    if (!this.rearCamera.active || !video.videoWidth || !video.videoHeight) return null;
+    const texture = new VideoTexture(video);
+    texture.colorSpace = SRGBColorSpace;
+    texture.minFilter = LinearFilter;
+    texture.magFilter = LinearFilter;
+    texture.generateMipmaps = false;
+    texture.needsUpdate = true;
+    this.videoTexture = texture;
+    if (this.currentEnvironment === 'camera' && !this.cameraEnvironmentReady) this.buildEnvironment('camera');
+    return texture;
+  }
+
   private updateCameraBackground(): void {
     if (this.currentEnvironment !== 'camera') return;
-    const now = performance.now();
+    const texture = this.ensureVideoTexture();
+    if (!texture) return;
     const video = this.rearCamera.video;
-    if (this.rearCamera.ready && video.videoWidth && video.videoHeight && now - this.lastPassthroughSnapshot > 500) {
-      const width = video.videoWidth;
-      const height = video.videoHeight;
-      if (this.passthroughCanvas.width !== width || this.passthroughCanvas.height !== height) {
-        this.passthroughCanvas.width = width;
-        this.passthroughCanvas.height = height;
-      }
-      this.passthroughContext?.drawImage(video, 0, 0, width, height);
-      if (!this.passthroughTexture) {
-        this.passthroughTexture = new CanvasTexture(this.passthroughCanvas);
-        this.passthroughTexture.colorSpace = SRGBColorSpace;
-        this.passthroughTexture.minFilter = LinearFilter;
-        this.passthroughTexture.magFilter = LinearFilter;
-        this.passthroughTexture.generateMipmaps = false;
-      }
-      this.passthroughTexture.needsUpdate = true;
-      this.lastPassthroughSnapshot = now;
-    }
-    const source = this.rearCamera.ready ? 'video' : this.passthroughTexture ? 'frozen' : null;
-    if (this.cameraBackgroundSource !== source) {
-      this.buildEnvironment('camera');
-      return;
-    }
-    if (!source) return;
-    const sourceWidth = source === 'video' ? video.videoWidth : this.passthroughCanvas.width;
-    const sourceHeight = source === 'video' ? video.videoHeight : this.passthroughCanvas.height;
+    const sourceWidth = video.videoWidth;
+    const sourceHeight = video.videoHeight;
     if (!sourceWidth || !sourceHeight) return;
+    if (this.environmentTexture !== texture) {
+      this.environmentTexture?.dispose();
+      this.environmentTexture = texture;
+      this.cameraBackgroundMaterial.uniforms.tVideo.value = texture;
+      this.cameraEnvironmentReady = true;
+    }
     const viewportWidth = this.vrActive
       ? Math.max(1, this.stereo.eyeSize.x)
       : Math.max(1, this.canvas.clientWidth || globalThis.innerWidth);
@@ -1105,13 +1132,24 @@ export class SpatialScene {
       ? Math.max(1, this.stereo.eyeSize.y)
       : Math.max(1, this.canvas.clientHeight || globalThis.innerHeight);
     const sourceAngle = this.settings.cameraRotation;
-    const key = `${source}:${sourceWidth}x${sourceHeight}:${viewportWidth.toFixed(1)}x${viewportHeight.toFixed(1)}:${this.vrActive}:${sourceAngle}`;
+    const key = `${sourceWidth}x${sourceHeight}:${viewportWidth.toFixed(1)}x${viewportHeight.toFixed(1)}:${this.vrActive}:${sourceAngle}`;
     if (key === this.cameraBackgroundKey) return;
     this.cameraBackgroundKey = key;
     this.cameraBackgroundMaterial.uniforms.sourceSize.value.set(sourceWidth, sourceHeight);
     this.cameraBackgroundMaterial.uniforms.viewportSize.value.set(viewportWidth, viewportHeight);
     this.cameraBackgroundMaterial.uniforms.sourceAngle.value = sourceAngle * Math.PI / 180;
   }
+
+  private handleContextLost = (event: Event): void => {
+    event.preventDefault();
+    this.hooks.notify('Graphics context paused. Waiting for the browser to restore it.');
+  };
+
+  private handleContextRestored = (): void => {
+    if (this.videoTexture) this.videoTexture.needsUpdate = true;
+    this.resize();
+    this.hooks.notify('Graphics context restored.');
+  };
 
   private animate = (): void => {
     if (this.disposed) return;
@@ -1133,7 +1171,6 @@ export class SpatialScene {
         this.camera.position.set(0, 0, 0);
       }
       this.camera.updateMatrixWorld();
-      this.ingestSpatialCamera(time);
       if (this.vrActive) this.stereo.updateCameras(this.camera.position, this.camera.quaternion);
 
       const distanceScale = this.vrActive ? this.settings.vrDistance / 6 : 1;
@@ -1229,41 +1266,27 @@ export class SpatialScene {
 
   private ingestSpatialCamera(time: number): void {
     const mode = this.latestSpatialFrame?.capabilities.activeMode ?? 'off';
-    if ((mode !== 'camera' && mode !== 'full') || !this.rearCamera.ready || !this.frameContext) return;
+    if ((mode !== 'camera' && mode !== 'full') || !this.rearCamera.ready) return;
     const interval = this.settings.spatialMode === 'economy' ? 160 : this.settings.quality === 'low' ? 120 : 80;
     if (time - this.lastSpatialFrameIngest < interval) return;
     this.lastSpatialFrameIngest = time;
     const video = this.rearCamera.video;
-    const presentation = calculateCameraPresentation(
-      { width: video.videoWidth || 1, height: video.videoHeight || 1 },
-      { width: this.frameCanvas.width, height: this.frameCanvas.height },
-      'contain',
-      this.settings.cameraRotation,
-    );
-    if (!presentation) return;
-    drawCameraFrame(
-      this.frameContext,
-      video,
-      video.videoWidth || 1,
-      video.videoHeight || 1,
-      0,
-      0,
-      this.frameCanvas.width,
-      this.frameCanvas.height,
-      'contain',
-      this.settings.cameraRotation,
-    );
-    const image = this.frameContext.getImageData(0, 0, this.frameCanvas.width, this.frameCanvas.height);
-    const focal = presentation.renderedHeight * 0.5 / Math.tan(MathUtils.degToRad(this.settings.fov * 0.5));
-    this.intelligence.ingestFrame(time, image, {
-      width: image.width,
-      height: image.height,
-      fx: focal,
-      fy: focal,
-      cx: image.width * 0.5,
-      cy: image.height * 0.5,
-      timestamp: time,
-      calibration: 'estimated',
+    if (!video.videoWidth || !video.videoHeight) return;
+    this.cameraAnalysis.submit(video, this.settings.cameraRotation, (image, timestamp) => {
+      if (this.disposed) return;
+      const currentMode = this.latestSpatialFrame?.capabilities.activeMode ?? 'off';
+      if (currentMode !== 'camera' && currentMode !== 'full') return;
+      const focal = image.height * 0.5 / Math.tan(MathUtils.degToRad(this.settings.fov * 0.5));
+      this.intelligence.ingestFrame(timestamp, image, {
+        width: image.width,
+        height: image.height,
+        fx: focal,
+        fy: focal,
+        cx: image.width * 0.5,
+        cy: image.height * 0.5,
+        timestamp,
+        calibration: 'estimated',
+      });
     });
   }
 
@@ -1283,42 +1306,52 @@ export class SpatialScene {
     const width = this.canvas.clientWidth;
     const height = this.canvas.clientHeight;
     for (const window of this.windows.values()) {
+      let projected: Array<{ x: number; y: number; z: number }> | null = null;
+      if (!this.vrActive && window.visible) {
+        window.group.updateMatrixWorld();
+        const local = [
+          new Vector3(-0.5, 0.5, 0.015),
+          new Vector3(0.5, 0.5, 0.015),
+          new Vector3(0.5, -0.5, 0.015),
+          new Vector3(-0.5, -0.5, 0.015),
+        ];
+        projected = local.map((point) => {
+          point.applyMatrix4(window.group.matrixWorld).project(this.camera);
+          return { x: (point.x * 0.5 + 0.5) * width, y: (-point.y * 0.5 + 0.5) * height, z: point.z };
+        });
+        if (projected.some((point) => point.z > 1 || point.z < -1)) projected = null;
+        if (projected) {
+          const centerX = projected.reduce((sum, point) => sum + point.x, 0) / 4;
+          const centerY = projected.reduce((sum, point) => sum + point.y, 0) / 4;
+          this.pointerNdc.set((centerX / width) * 2 - 1, -((centerY / height) * 2 - 1));
+          this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+          const surfaces = [...this.windows.values()].filter((candidate) => candidate.visible).map((candidate) => candidate.surface);
+          const topHit = this.raycaster.intersectObjects(surfaces).sort((a, b) => a.distance - b.distance)[0];
+          if (topHit && topHit.object.userData.windowId !== window.state.id) projected = null;
+        }
+      }
+      window.setAccessibilityTransform(projected ? overlayTransformMatrix(projected, window.canvas.width, window.canvas.height) : null);
+
       const overlay = window.overlay;
       if (!overlay) continue;
-      if (this.vrActive || window.state.minimized) {
+      if (!projected) {
         overlay.style.display = 'none';
         continue;
       }
-      window.group.updateMatrixWorld();
       const rect = window.overlayRect;
-      const local = [
+      const overlayProjected = [
         new Vector3(rect.x / window.canvas.width - 0.5, 0.5 - rect.y / window.canvas.height, 0.015),
         new Vector3((rect.x + rect.width) / window.canvas.width - 0.5, 0.5 - rect.y / window.canvas.height, 0.015),
         new Vector3((rect.x + rect.width) / window.canvas.width - 0.5, 0.5 - (rect.y + rect.height) / window.canvas.height, 0.015),
         new Vector3(rect.x / window.canvas.width - 0.5, 0.5 - (rect.y + rect.height) / window.canvas.height, 0.015),
-      ];
-      const projected = local.map((point) => {
+      ].map((point) => {
         point.applyMatrix4(window.group.matrixWorld).project(this.camera);
-        return { x: (point.x * 0.5 + 0.5) * width, y: (-point.y * 0.5 + 0.5) * height, z: point.z };
+        return { x: (point.x * 0.5 + 0.5) * width, y: (-point.y * 0.5 + 0.5) * height };
       });
-      if (projected.some((point) => point.z > 1 || point.z < -1)) {
-        overlay.style.display = 'none';
-        continue;
-      }
-      const centerX = projected.reduce((sum, point) => sum + point.x, 0) / 4;
-      const centerY = projected.reduce((sum, point) => sum + point.y, 0) / 4;
-      this.pointerNdc.set((centerX / width) * 2 - 1, -((centerY / height) * 2 - 1));
-      this.raycaster.setFromCamera(this.pointerNdc, this.camera);
-      const surfaces = [...this.windows.values()].filter((candidate) => candidate.visible).map((candidate) => candidate.surface);
-      const topHit = this.raycaster.intersectObjects(surfaces).sort((a, b) => a.distance - b.distance)[0];
-      if (topHit && topHit.object.userData.windowId !== window.state.id) {
-        overlay.style.display = 'none';
-        continue;
-      }
       overlay.style.display = 'block';
       overlay.style.width = `${rect.width}px`;
       overlay.style.height = `${rect.height}px`;
-      overlay.style.transform = `matrix3d(${overlayTransformMatrix(projected, rect.width, rect.height).join(',')})`;
+      overlay.style.transform = `matrix3d(${overlayTransformMatrix(overlayProjected, rect.width, rect.height).join(',')})`;
     }
   }
 

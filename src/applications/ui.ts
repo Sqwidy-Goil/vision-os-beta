@@ -9,6 +9,23 @@ export interface CanvasAction {
   width: number;
   height: number;
   action: () => void;
+  enabled: boolean;
+  label?: string;
+  pressed?: boolean;
+}
+
+const capturedActions = new WeakMap<CanvasRenderingContext2D, CanvasAction[]>();
+
+export function beginCanvasActionCapture(context: CanvasRenderingContext2D): void {
+  capturedActions.set(context, []);
+}
+
+export function capturedCanvasActions(context: CanvasRenderingContext2D): CanvasAction[] {
+  return capturedActions.get(context) ?? [];
+}
+
+export function registerCanvasAction(context: CanvasRenderingContext2D, action: CanvasAction): void {
+  capturedActions.get(context)?.push(action);
 }
 
 export function drawButton(
@@ -21,28 +38,39 @@ export function drawButton(
   action: () => void,
   active = false,
   accent = '#75e7ff',
+  enabled = true,
 ): CanvasAction {
-  fillRoundedRect(context, x, y, width, height, 11, active ? `${accent}25` : 'rgba(255,255,255,0.055)');
+  fillRoundedRect(context, x, y, width, height, 11, !enabled ? 'rgba(255,255,255,0.025)' : active ? `${accent}25` : 'rgba(255,255,255,0.055)');
   roundedRect(context, x, y, width, height, 11);
-  context.strokeStyle = active ? `${accent}80` : 'rgba(255,255,255,0.12)';
+  context.strokeStyle = !enabled ? 'rgba(255,255,255,0.06)' : active ? `${accent}80` : 'rgba(255,255,255,0.12)';
   context.lineWidth = 1;
   context.stroke();
-  context.fillStyle = active ? accent : '#dce7f7';
+  context.fillStyle = !enabled ? 'rgba(220,231,247,0.34)' : active ? accent : '#dce7f7';
   context.font = '600 12px -apple-system, BlinkMacSystemFont, sans-serif';
   context.textAlign = 'center';
   context.textBaseline = 'middle';
   context.fillText(ellipsis(context, label, width - 16), x + width / 2, y + height / 2);
   context.textAlign = 'left';
   context.textBaseline = 'alphabetic';
-  return { x, y, width, height, action };
+  const control = { x, y, width, height, action, enabled, label, pressed: active };
+  registerCanvasAction(context, control);
+  return control;
+}
+
+export function isTapEvent(event: PointerEvent | MouseEvent): boolean {
+  return event.type === 'pointerup' || event.type === 'click';
 }
 
 export function actionAt(actions: CanvasAction[], x: number, y: number): boolean {
-  const action = actions.find((candidate) => x >= candidate.x && x <= candidate.x + candidate.width && y >= candidate.y && y <= candidate.y + candidate.height);
-  if (!action) return false;
-  uiSound.play('tap');
-  action.action();
-  return true;
+  for (let index = actions.length - 1; index >= 0; index -= 1) {
+    const action = actions[index];
+    if (x < action.x || x > action.x + action.width || y < action.y || y > action.y + action.height) continue;
+    if (!action.enabled) return true;
+    uiSound.play('tap');
+    action.action();
+    return true;
+  }
+  return false;
 }
 
 export function videoCoverTransform(video: HTMLVideoElement, x: number, y: number, width: number, height: number, fit: CameraFit = 'cover', sourceAngle = 0): { scale: number; offsetX: number; offsetY: number; sourceWidth: number; sourceHeight: number; angle: number } {

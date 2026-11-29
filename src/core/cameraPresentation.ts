@@ -36,7 +36,14 @@ export function normalizeScreenAngle(angle: number): number {
 }
 
 export function currentScreenAngle(): number {
-  return normalizeScreenAngle(globalThis.screen?.orientation?.angle ?? 0);
+  const orientationAngle = globalThis.screen?.orientation?.angle;
+  if (typeof orientationAngle === 'number' && Number.isFinite(orientationAngle)) return normalizeScreenAngle(orientationAngle);
+  const legacyAngle = (globalThis as typeof globalThis & { orientation?: number }).orientation;
+  if (typeof legacyAngle === 'number' && Number.isFinite(legacyAngle)) return normalizeScreenAngle(legacyAngle);
+  const orientationType = globalThis.screen?.orientation?.type;
+  if (orientationType === 'landscape-primary') return 90;
+  if (orientationType === 'landscape-secondary') return 270;
+  return 0;
 }
 
 export function orientCameraDimensions(camera: CameraDimensions, sourceAngle = 0): CameraDimensions {

@@ -1,10 +1,10 @@
-import type { ApplicationContext, ApplicationInstance, EnvironmentId, ScanRecord, StoredFile, WindowState } from '../types';
-import { deleteEnvironmentFile, deletePanorama, getPanoramaUrl, importPanorama, listCustomEnvironments } from '../core/environments';
+import type { ApplicationContext, ApplicationInstance, EnvironmentId, ScanRecord, StoredFileMetadata, WindowState } from '../types';
+import { deleteEnvironmentFile, deletePanorama, importPanorama, listCustomEnvironments } from '../core/environments';
+import { downloadScan, downloadStoredFile } from '../core/files';
 import { storage } from '../core/storage';
 import { getHandColor, getInterfacePalette, HAND_COLORS, INTERFACE_PALETTES } from '../core/theme';
-import { drawEmptyState, ellipsis, fillRoundedRect, roundedRect } from '../spatial/canvasUi';
-import { WINDOW_CHROME_HEIGHT } from '../spatial/canvasUi';
-import { actionAt, drawButton, formatBytes, type CanvasAction } from './ui';
+import { drawEmptyState, ellipsis, fillRoundedRect, roundedRect, WINDOW_CHROME_HEIGHT } from '../spatial/canvasUi';
+import { actionAt, drawButton, formatBytes, isTapEvent, registerCanvasAction, type CanvasAction } from './ui';
 
 const BROWSER_STATE_VERSION = 1;
 const MAX_BROWSER_HISTORY = 50;
@@ -140,6 +140,7 @@ export function createBrowserApp(context: ApplicationContext, initialUrl?: strin
     if (!fromHistory && normalized !== url) {
       history.splice(historyIndex + 1);
       history.push(normalized);
+      if (history.length > MAX_BROWSER_HISTORY) history.splice(0, history.length - MAX_BROWSER_HISTORY);
       historyIndex = history.length - 1;
     }
     url = normalized;
@@ -188,14 +189,15 @@ export function createBrowserApp(context: ApplicationContext, initialUrl?: strin
       ctx.fillStyle = '#dce7f7';
       ctx.font = '12px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.fillText(ellipsis(ctx, input || url || 'Search or enter an address', width - 360), 30, 41, width - 360);
-      actions.push(drawButton(ctx, width - 312, 20, 48, 31, '←', () => go(-1), historyIndex > 0));
-      actions.push(drawButton(ctx, width - 258, 20, 48, 31, '→', () => go(1), historyIndex >= 0 && historyIndex < history.length - 1));
-      actions.push(drawButton(ctx, width - 204, 20, 54, 31, '↻', () => { if (url) load(url, true); }));
+      registerCanvasAction(ctx, { x: 20, y: 14, width: width - 350, height: 43, action: editUrl, enabled: true, label: 'Website or search address' });
+      actions.push(drawButton(ctx, width - 312, 20, 48, 31, '←', () => go(-1), false, '#75e7ff', historyIndex > 0));
+      actions.push(drawButton(ctx, width - 258, 20, 48, 31, '→', () => go(1), false, '#75e7ff', historyIndex >= 0 && historyIndex < history.length - 1));
+      actions.push(drawButton(ctx, width - 204, 20, 54, 31, '↻', () => { if (url) load(url, true); }, false, '#75e7ff', Boolean(url)));
       actions.push(drawButton(ctx, width - 144, 20, 54, 31, '⌂', () => load('https://www.google.com/')));
       actions.push(drawButton(ctx, width - 84, 20, 68, 31, '↗', () => {
         if (!url) return;
         globalThis.open(url, '_blank', 'noopener,noreferrer');
-      }));
+      }, false, '#75e7ff', Boolean(url)));
       ctx.fillStyle = loading ? '#75e7ff' : '#9aacc4';
       ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.fillText(ellipsis(ctx, status, width - 40), 20, 78, width - 40);
@@ -205,7 +207,8 @@ export function createBrowserApp(context: ApplicationContext, initialUrl?: strin
           : 'Websites that permit embedding open here. Others can open in Safari.');
       }
     },
-    pointer: (x, y) => {
+    pointer: (x, y, event) => {
+      if (!isTapEvent(event)) return false;
       if (actionAt(actions, x, y)) return true;
       const width = context.window.canvas.width;
       if (y >= 14 && y <= 57 && x >= 20 && x <= width - 330) {
@@ -257,15 +260,83 @@ export function createBrowserApp(context: ApplicationContext, initialUrl?: strin
     },
     destroy: () => {
       if (loadTimer) globalThis.clearTimeout(loadTimer);
-      iframe.src = 'about:blank';
       context.window.setOverlay(null);
     },
   };
 }
 
 type FileEntry =
-  | { kind: 'file'; key: string; file: StoredFile }
+  | { kind: 'file'; key: string; file: StoredFileMetadata }
   | { kind: 'scan'; key: string; scan: ScanRecord };
+
+function fileEntryName(entry: FileEntry): string {
+  return entry.kind === 'file' ? entry.file.name : entry.scan.name;
+}
+
+export function filterFileEntries(entries: FileEntry[], tab: 'all' | 'scans', query: string): FileEntry[] {
+  const needle = query.trim().toLocaleLowerCase();
+  return entries.filter((entry) => (tab === 'all' || entry.kind === 'scan')
+    && (!needle || fileEntryName(entry).toLocaleLowerCase().includes(needle)));
+}
+
+export interface SystemLayoutRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface FilesLayout {
+  toolbar: SystemLayoutRect[];
+  contentTop: number;
+  statusY: number;
+  rowHeight: number;
+  textWidth: number;
+  controls: SystemLayoutRect[];
+}
+
+export function filesLayout(width: number, controlCount = 3): FilesLayout {
+  const wrapToolbar = width < 560;
+  const stackRows = width < 480;
+  const firstRowWidth = (width - 56) / 3;
+  const toolbar: SystemLayoutRect[] = wrapToolbar
+    ? [
+      { x: 16, y: 12, width: firstRowWidth, height: 34 },
+      { x: 28 + firstRowWidth, y: 12, width: firstRowWidth, height: 34 },
+      { x: 40 + firstRowWidth * 2, y: 12, width: firstRowWidth, height: 34 },
+      { x: width - 218, y: 54, width: 96, height: 34 },
+      { x: width - 112, y: 54, width: 96, height: 34 },
+    ]
+    : [
+      { x: 16, y: 12, width: 92, height: 34 },
+      { x: 120, y: 12, width: 92, height: 34 },
+      { x: 224, y: 12, width: 94, height: 34 },
+      { x: width - 218, y: 12, width: 96, height: 34 },
+      { x: width - 112, y: 12, width: 96, height: 34 },
+    ];
+  const count = Math.max(1, controlCount);
+  const compactControlWidth = (width - 48 - (count - 1) * 8) / count;
+  const offsets = [232, 158, 84];
+  const controls = Array.from({ length: count }, (_, index): SystemLayoutRect => {
+    const isDelete = index === count - 1;
+    return stackRows
+      ? { x: 24 + index * (compactControlWidth + 8), y: 62, width: compactControlWidth, height: 34 }
+      : { x: width - offsets[isDelete ? 2 : index], y: 10, width: isDelete ? 68 : 66, height: 34 };
+  });
+  return {
+    toolbar,
+    contentTop: wrapToolbar ? 108 : 58,
+    statusY: wrapToolbar ? 100 : 68,
+    rowHeight: stackRows ? 104 : 62,
+    textWidth: Math.max(1, width - (stackRows ? 76 : 320)),
+    controls,
+  };
+}
+
+export function fileListScrollMaximum(count: number, height: number, width = 1024): number {
+  const layout = filesLayout(width);
+  return Math.max(0, count * layout.rowHeight - Math.max(0, height - layout.contentTop - 28));
+}
 
 export function createFilesApp(context: ApplicationContext): ApplicationInstance {
   const actions: CanvasAction[] = [];
@@ -273,86 +344,205 @@ export function createFilesApp(context: ApplicationContext): ApplicationInstance
   let entries: FileEntry[] = [];
   let tab: 'all' | 'scans' = 'all';
   let loading = true;
+  let scroll = 0;
+  let query = '';
+  let generation = 0;
+  let destroyed = false;
+
+  const visibleEntries = (): FileEntry[] => filterFileEntries(entries, tab, query);
+
+  const scrollContent = (deltaY: number): boolean => {
+    if (!Number.isFinite(deltaY) || destroyed) return false;
+    const maximum = fileListScrollMaximum(visibleEntries().length, context.window.canvas.height - WINDOW_CHROME_HEIGHT, context.window.canvas.width);
+    scroll = Math.max(0, Math.min(maximum, scroll + deltaY));
+    context.window.requestRender();
+    return true;
+  };
 
   const refresh = async (): Promise<void> => {
+    const version = ++generation;
     loading = true;
+    context.window.requestRender();
     try {
-      const [files, records] = await Promise.all([storage.listFiles(), storage.list<ScanRecord>()]);
+      const [files, records] = await Promise.all([storage.listFileMetadata(), storage.list<ScanRecord>()]);
+      if (destroyed || version !== generation) return;
       entries = [
         ...files.map((file): FileEntry => ({ kind: 'file', key: file.id, file })),
         ...records.filter((record) => record.key.startsWith('scan:') && record.value?.method === 'feature-tracked-rgb-estimate').map((record): FileEntry => ({ kind: 'scan', key: record.key, scan: record.value })),
       ].sort((a, b) => (b.kind === 'file' ? b.file.createdAt : b.scan.createdAt) - (a.kind === 'file' ? a.file.createdAt : a.scan.createdAt));
+      scrollContent(0);
     } catch (error) {
-      context.notify(error instanceof Error ? error.message : 'Could not read local files.');
+      if (!destroyed && version === generation) context.notify(error instanceof Error ? error.message : 'Could not read local files.');
     } finally {
-      loading = false;
-      context.window.requestRender();
+      if (!destroyed && version === generation) {
+        loading = false;
+        context.window.requestRender();
+      }
     }
   };
   void refresh();
 
-  const download = (entry: FileEntry): void => {
-    const blob = entry.kind === 'file' ? entry.file.blob : new Blob([JSON.stringify(entry.scan, null, 2)], { type: 'application/json' });
-    const name = entry.kind === 'file' ? entry.file.name : `${entry.scan.name}.json`;
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = name;
-    anchor.click();
-    globalThis.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const open = (entry: FileEntry): void => {
+    if (entry.kind === 'scan') {
+      context.showScan(entry.scan);
+      return;
+    }
+    if (!entry.file.type.startsWith('image/') && !entry.file.type.startsWith('video/')) {
+      context.notify('This file can be saved to your device from Files.');
+      return;
+    }
+    void storage.getFile(entry.file.id).then((file) => {
+      if (destroyed || !file) return;
+      if (file.type.startsWith('image/')) context.openSharedFile('photos', file);
+      else context.openSharedFile('video', file);
+    }).catch((error: unknown) => {
+      if (!destroyed) context.notify(error instanceof Error ? error.message : 'Could not open local file.');
+    });
+  };
+
+  const save = (entry: FileEntry): void => {
+    if (entry.kind === 'scan') {
+      downloadScan(entry.scan);
+      return;
+    }
+    void storage.getFile(entry.file.id).then((file) => {
+      if (file) downloadStoredFile(file);
+    }).catch((error: unknown) => {
+      if (!destroyed) context.notify(error instanceof Error ? error.message : 'Could not save local file.');
+    });
+  };
+
+  const remove = (entry: FileEntry): void => {
+    const name = fileEntryName(entry);
+    void context.requestConfirm(`Delete ${name} from this device?`).then(async (confirmed) => {
+      if (!confirmed || destroyed) return;
+      if (entry.kind === 'file') {
+        const removedEnvironment = await deleteEnvironmentFile(entry.file.id);
+        if (removedEnvironment && context.getSettings().environment === removedEnvironment) context.setEnvironment('loft');
+      } else await storage.remove(entry.key);
+      await refresh();
+    }).catch((error: unknown) => {
+      if (!destroyed) context.notify(error instanceof Error ? error.message : 'Could not delete local record.');
+    });
   };
 
   return {
     render: (ctx, width, height) => {
       actions.length = 0;
       rows.length = 0;
-      actions.push(drawButton(ctx, 16, 12, 92, 34, 'All files', () => { tab = 'all'; void refresh(); }, tab === 'all'));
-      actions.push(drawButton(ctx, 120, 12, 92, 34, 'Scans', () => { tab = 'scans'; void refresh(); }, tab === 'scans'));
-      actions.push(drawButton(ctx, width - 106, 12, 90, 34, 'Refresh', () => void refresh()));
+      const layout = filesLayout(width);
+      const [allFiles, scans, search, importFile, refreshButton] = layout.toolbar;
+      actions.push(drawButton(ctx, allFiles.x, allFiles.y, allFiles.width, allFiles.height, 'All files', () => { tab = 'all'; scroll = 0; void refresh(); }, tab === 'all'));
+      actions.push(drawButton(ctx, scans.x, scans.y, scans.width, scans.height, 'Scans', () => { tab = 'scans'; scroll = 0; void refresh(); }, tab === 'scans'));
+      actions.push(drawButton(ctx, search.x, search.y, search.width, search.height, 'Search', () => {
+        void context.requestText({ title: 'Search local files', value: query, placeholder: 'File or scan name', submitLabel: 'Search' }).then((value) => {
+          if (value === null || destroyed) return;
+          query = value.slice(0, 120);
+          scroll = 0;
+          context.window.requestRender();
+        }).catch((error: unknown) => {
+          if (!destroyed) context.notify(error instanceof Error ? error.message : 'File search is unavailable.');
+        });
+      }, Boolean(query)));
+      actions.push(drawButton(ctx, importFile.x, importFile.y, importFile.width, importFile.height, 'Import', () => {
+        if (context.isVrActive()) {
+          context.notify('Exit VR to import files with the system picker.');
+          return;
+        }
+        void context.pickFiles('*/*', true).then(async (files) => {
+          for (const file of files) await storage.putFile(file);
+          await refresh();
+          context.notify(`${files.length} file${files.length === 1 ? '' : 's'} imported.`);
+        }).catch((error: unknown) => {
+          if (!destroyed) context.notify(error instanceof Error ? error.message : 'File import was cancelled or unavailable.');
+        });
+      }, false, '#75e7ff', !context.isVrActive()));
+      actions.push(drawButton(ctx, refreshButton.x, refreshButton.y, refreshButton.width, refreshButton.height, 'Refresh', () => void refresh(), loading));
+      const visible = visibleEntries();
       ctx.fillStyle = 'rgba(220,231,247,.55)';
       ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.textAlign = 'right';
-      ctx.fillText(`${entries.length} local records`, width - 18, 68);
+      ctx.fillText(query ? `${visible.length} match${visible.length === 1 ? '' : 'es'}` : `${entries.length} local records`, width - 18, layout.statusY);
       ctx.textAlign = 'left';
-      const visible = entries.filter((entry) => tab === 'all' || entry.kind === 'scan');
       if (!visible.length) {
-        drawEmptyState(ctx, width, height - 30, loading ? 'Loading files' : 'No local records', loading ? 'Reading IndexedDB…' : 'Import media or save a scan to see it here.');
+        drawEmptyState(ctx, width, height - 30, loading ? 'Loading files' : query ? 'No matching files' : 'No local records', loading ? 'Reading IndexedDB…' : query ? 'Try another file or scan name.' : 'Import media or save a scan to see it here.');
         return;
       }
-      const rowHeight = 58;
+      scroll = Math.max(0, Math.min(fileListScrollMaximum(visible.length, height, width), scroll));
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(12, layout.contentTop, width - 24, Math.max(0, height - layout.contentTop - 12));
+      ctx.clip();
+      ctx.translate(0, -scroll);
       visible.forEach((entry, index) => {
-        const y = 62 + index * rowHeight;
-        if (y + rowHeight > height - 8) return;
-        rows.push({ x: 16, y, width: width - 32, height: rowHeight - 6, entry });
-        fillRoundedRect(ctx, 16, y, width - 32, rowHeight - 6, 11, 'rgba(255,255,255,.04)');
+        const y = layout.contentTop + 4 + index * layout.rowHeight;
         const isScan = entry.kind === 'scan';
-        const name = isScan ? entry.scan.name : entry.file.name;
+        const name = fileEntryName(entry);
         const detail = isScan ? `${entry.scan.pointCount.toLocaleString()} estimated points • ${new Date(entry.scan.createdAt).toLocaleString()}` : `${formatBytes(entry.file.size)} • ${new Date(entry.file.createdAt).toLocaleDateString()}`;
+        rows.push({ x: 16, y: y - scroll, width: width - 32, height: layout.rowHeight - 6, entry });
+        fillRoundedRect(ctx, 16, y, width - 32, layout.rowHeight - 6, 11, 'rgba(255,255,255,.04)');
         ctx.fillStyle = isScan ? '#75e7ff' : '#b694ff';
         ctx.font = '600 17px -apple-system, BlinkMacSystemFont, sans-serif';
-        ctx.fillText(isScan ? '◈' : '▤', 30, y + 24);
+        ctx.fillText(isScan ? '◈' : '▤', 30, y + 23);
         ctx.fillStyle = '#e8f2ff';
         ctx.font = '600 11px -apple-system, BlinkMacSystemFont, sans-serif';
-        ctx.fillText(ellipsis(ctx, name, width - 300), 58, y + 21, width - 300);
+        ctx.fillText(ellipsis(ctx, name, layout.textWidth), 58, y + 20, layout.textWidth);
         ctx.fillStyle = '#9aacc4';
         ctx.font = '9px -apple-system, BlinkMacSystemFont, sans-serif';
-        ctx.fillText(ellipsis(ctx, detail, width - 300), 58, y + 38, width - 300);
-        actions.push(drawButton(ctx, width - 224, y + 9, 62, 34, 'Save', () => download(entry)));
-        if (isScan) actions.push(drawButton(ctx, width - 154, y + 9, 62, 34, 'View', () => context.showScan(entry.scan)));
-        actions.push(drawButton(ctx, width - 84, y + 9, 62, 34, 'Delete', () => {
-          void context.requestConfirm(`Delete ${name} from this device?`).then(async (confirmed) => {
-            if (!confirmed) return;
-            if (entry.kind === 'file') {
-              const removedEnvironment = await deleteEnvironmentFile(entry.file.id);
-              if (removedEnvironment && context.getSettings().environment === removedEnvironment) context.setEnvironment('loft');
-            } else await storage.remove(entry.key);
-            await refresh();
-          }).catch((error: unknown) => context.notify(error instanceof Error ? error.message : 'Could not delete local record.'));
-        }, false, '#ff8f9d'));
+        ctx.fillText(ellipsis(ctx, detail, layout.textWidth), 58, y + 38, layout.textWidth);
+        const canOpen = isScan || entry.file.type.startsWith('image/') || entry.file.type.startsWith('video/');
+        const controls = filesLayout(width, canOpen ? 3 : 2).controls;
+        controls.forEach((control, controlIndex) => {
+          if (controlIndex === 0) {
+            actions.push(drawButton(ctx, control.x, y + control.y, control.width, control.height, 'Save', () => save(entry)));
+          } else if (controlIndex === 1 && canOpen) {
+            actions.push(drawButton(ctx, control.x, y + control.y, control.width, control.height, isScan ? 'View' : 'Open', () => open(entry)));
+          } else {
+            actions.push(drawButton(ctx, control.x, y + control.y, control.width, control.height, 'Delete', () => remove(entry), false, '#ff8f9d'));
+          }
+        });
       });
+      ctx.restore();
     },
-    pointer: (x, y) => actionAt(actions, x, y),
+    pointer: (x, y, event) => {
+      if (event.type === 'pointermove' && event.buttons === 1) {
+        scrollContent(-event.movementY);
+        return true;
+      }
+      if (!isTapEvent(event)) return false;
+      if (actionAt(actions, x, y)) return true;
+      const row = rows.find((candidate) => x >= candidate.x && x <= candidate.x + candidate.width && y >= candidate.y && y <= candidate.y + candidate.height);
+      if (row) open(row.entry);
+      return row !== undefined;
+    },
+    scroll: scrollContent,
+    destroy: () => {
+      destroyed = true;
+      generation += 1;
+      entries = [];
+    },
   };
+}
+
+export function settingsFooterLayout(width: number, height: number): SystemLayoutRect[] {
+  if (width < 436) {
+    const navigationWidth = (width - 44) / 2;
+    return [
+      { x: 16, y: height - 96, width: width - 32, height: 38 },
+      { x: 16, y: height - 52, width: navigationWidth, height: 38 },
+      { x: 28 + navigationWidth, y: height - 52, width: navigationWidth, height: 38 },
+    ];
+  }
+  return [
+    { x: 16, y: height - 52, width: 190, height: 38 },
+    { x: width - 218, y: height - 52, width: 94, height: 38 },
+    { x: width - 112, y: height - 52, width: 96, height: 38 },
+  ];
+}
+
+export function settingsPageSize(height: number, width = 1024): number {
+  const compactFooter = width < 436;
+  return Math.max(compactFooter ? 1 : 2, Math.min(8, Math.floor((height - (compactFooter ? 144 : 130)) / 64)));
 }
 
 export function createSettingsApp(context: ApplicationContext): ApplicationInstance {
@@ -402,28 +592,31 @@ export function createSettingsApp(context: ApplicationContext): ApplicationInsta
         { label: 'Bluetooth & gamepad', value: context.getDeviceStatus?.() ?? 'Detect controllers', action: () => { void context.requestDeviceAccess?.(); } },
         { label: 'External LiDAR companion', value: settings.companionEnabled ? 'Enabled' : 'Disabled', action: () => context.updateSettings({ companionEnabled: !settings.companionEnabled }) },
       ];
-      const pageSize = 6;
-      const pages = Math.ceil(rows.length / pageSize);
+      const pageSize = settingsPageSize(height, width);
+      const pages = Math.max(1, Math.ceil(rows.length / pageSize));
       page = Math.min(page, pages - 1);
+      const textWidth = Math.max(1, width - 184);
+      const footer = settingsFooterLayout(width, height);
       ctx.fillStyle = '#9aacc4';
       ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.fillText('Interface, spatial analysis, windows, hands and Cardboard • saved locally', 18, 28);
       rows.slice(page * pageSize, (page + 1) * pageSize).forEach((row, index) => {
-        const y = 44 + index * 70;
-        fillRoundedRect(ctx, 16, y, width - 32, 58, 12, 'rgba(255,255,255,.045)');
+        const y = 44 + index * 64;
+        fillRoundedRect(ctx, 16, y, width - 32, 56, 12, 'rgba(255,255,255,.045)');
         ctx.fillStyle = '#dce7f7';
         ctx.font = '600 12px -apple-system, BlinkMacSystemFont, sans-serif';
-        ctx.fillText(row.label, 30, y + 23);
+        ctx.fillText(ellipsis(ctx, row.label, textWidth), 30, y + 22, textWidth);
         ctx.fillStyle = '#e8f5f5';
         ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
-        ctx.fillText(row.value, 30, y + 42);
-        actions.push(drawButton(ctx, width - 142, y + 12, 112, 34, 'Adjust', row.action));
+        ctx.fillText(ellipsis(ctx, row.value, textWidth), 30, y + 41, textWidth);
+        actions.push(drawButton(ctx, width - 142, y + 11, 112, 34, 'Adjust', row.action, false, '#75e7ff', row.label !== 'Bluetooth & gamepad' || Boolean(context.requestDeviceAccess)));
       });
-      actions.push(drawButton(ctx, 16, height - 52, 190, 38, 'Recalibrate orientation', () => context.recalibrate()));
-      actions.push(drawButton(ctx, width - 218, height - 52, 94, 38, 'Previous', () => { page = Math.max(0, page - 1); }, page === 0));
-      actions.push(drawButton(ctx, width - 112, height - 52, 96, 38, `Next ${page + 1}/${pages}`, () => { page = Math.min(pages - 1, page + 1); }));
+      const [recalibrate, previous, next] = footer;
+      actions.push(drawButton(ctx, recalibrate.x, recalibrate.y, recalibrate.width, recalibrate.height, 'Recalibrate orientation', () => context.recalibrate()));
+      actions.push(drawButton(ctx, previous.x, previous.y, previous.width, previous.height, 'Previous', () => { page = Math.max(0, page - 1); }, false, '#75e7ff', page > 0));
+      actions.push(drawButton(ctx, next.x, next.y, next.width, next.height, `Next ${page + 1}/${pages}`, () => { page = Math.min(pages - 1, page + 1); }, false, '#75e7ff', page < pages - 1));
     },
-    pointer: (x, y) => actionAt(actions, x, y),
+    pointer: (x, y, event) => isTapEvent(event) && actionAt(actions, x, y),
   };
 }
 
@@ -443,6 +636,42 @@ type EnvironmentEntry = {
   gallery?: boolean;
 };
 
+const MIN_ENVIRONMENT_CARD_HEIGHT = 112;
+
+export function environmentHeaderLayout(width: number, pages: number): { actions: SystemLayoutRect[]; statusX: number; statusY: number; statusWidth: number; contentTop: number } {
+  const wrap = width < 560;
+  const navigationY = wrap ? 54 : 12;
+  const actions: SystemLayoutRect[] = [{ x: 16, y: 12, width: 148, height: 36 }];
+  if (pages > 1) {
+    actions.push(
+      { x: width - 218, y: navigationY, width: 94, height: 36 },
+      { x: width - 112, y: navigationY, width: 96, height: 36 },
+    );
+  }
+  return {
+    actions,
+    statusX: 180,
+    statusY: 34,
+    statusWidth: Math.max(1, (pages > 1 && !wrap ? width - 410 : width - 192)),
+    contentTop: wrap ? 102 : 60,
+  };
+}
+
+export function environmentCardMetrics(width: number, height: number, pageSize: number): { columns: number; cardWidth: number; cardHeight: number } {
+  const columns = width > 680 ? 2 : 1;
+  const rows = Math.max(1, Math.ceil(pageSize / columns));
+  const contentTop = environmentHeaderLayout(width, 2).contentTop;
+  const cardWidth = (width - 32 - (columns - 1) * 14) / columns;
+  const cardHeight = Math.max(1, Math.min(174, (height - contentTop - 12 - (rows - 1) * 12) / rows));
+  return { columns, cardWidth, cardHeight };
+}
+
+export function environmentPageSize(width: number, height: number): number {
+  let pageSize = width > 680 ? 4 : 3;
+  while (pageSize > 1 && environmentCardMetrics(width, height, pageSize).cardHeight < MIN_ENVIRONMENT_CARD_HEIGHT) pageSize -= 1;
+  return pageSize;
+}
+
 export function createEnvironmentsApp(context: ApplicationContext): ApplicationInstance {
   const actions: CanvasAction[] = [];
   const images = new Map<string, HTMLImageElement>();
@@ -456,7 +685,6 @@ export function createEnvironmentsApp(context: ApplicationContext): ApplicationI
       name: environment.name,
       detail: `${environment.width}×${environment.height} • local 360 panorama`,
       colors: ['#454b50', '#e8f1f5'] as [string, string],
-      image: getPanoramaUrl(environment.id),
       custom: true,
     })),
   ];
@@ -491,27 +719,27 @@ export function createEnvironmentsApp(context: ApplicationContext): ApplicationI
       actions.length = 0;
       const settings = context.getSettings();
       const all = entries();
-      const pageSize = width > 680 ? 4 : 3;
+      const pageSize = environmentPageSize(width, height);
       const pages = Math.max(1, Math.ceil(all.length / pageSize));
       page = Math.min(page, pages - 1);
       const visible = all.slice(page * pageSize, (page + 1) * pageSize);
-      actions.push(drawButton(ctx, 16, 12, 148, 36, 'Import 360 image', () => importFromGallery(pageSize)));
+      const header = environmentHeaderLayout(width, pages);
+      const [importButton, previousButton, nextButton] = header.actions;
+      actions.push(drawButton(ctx, importButton.x, importButton.y, importButton.width, importButton.height, 'Import 360 image', () => importFromGallery(pageSize), false, '#75e7ff', !context.isVrActive()));
       ctx.fillStyle = 'rgba(220,231,247,.62)';
       ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
-      ctx.fillText(`${Math.max(0, all.length - 1)} environment${all.length === 2 ? '' : 's'} • Gallery imports 2:1 panoramas`, 180, 34);
-      if (pages > 1) {
-        actions.push(drawButton(ctx, width - 218, 12, 94, 36, 'Previous', () => { page = Math.max(0, page - 1); }, page === 0));
-        actions.push(drawButton(ctx, width - 112, 12, 96, 36, `Next ${page + 1}/${pages}`, () => { page = Math.min(pages - 1, page + 1); }));
+      const status = `${Math.max(0, all.length - 1)} environment${all.length === 2 ? '' : 's'} • Gallery imports 2:1 panoramas`;
+      ctx.fillText(ellipsis(ctx, status, header.statusWidth), header.statusX, header.statusY, header.statusWidth);
+      if (previousButton && nextButton) {
+        actions.push(drawButton(ctx, previousButton.x, previousButton.y, previousButton.width, previousButton.height, 'Previous', () => { page = Math.max(0, page - 1); }, false, '#75e7ff', page > 0));
+        actions.push(drawButton(ctx, nextButton.x, nextButton.y, nextButton.width, nextButton.height, `Next ${page + 1}/${pages}`, () => { page = Math.min(pages - 1, page + 1); }, false, '#75e7ff', page < pages - 1));
       }
-      const columns = width > 680 ? 2 : 1;
-      const rows = Math.max(1, Math.ceil(visible.length / columns));
-      const cardWidth = (width - 32 - (columns - 1) * 14) / columns;
-      const cardHeight = Math.min(174, (height - 72 - (rows - 1) * 12) / rows);
+      const { columns, cardWidth, cardHeight } = environmentCardMetrics(width, height, pageSize);
       visible.forEach((environment, index) => {
         const column = index % columns;
         const row = Math.floor(index / columns);
         const x = 16 + column * (cardWidth + 14);
-        const y = 60 + row * (cardHeight + 12);
+        const y = header.contentTop + row * (cardHeight + 12);
         ctx.save();
         roundedRect(ctx, x, y, cardWidth, cardHeight, 16);
         ctx.clip();
@@ -551,10 +779,10 @@ export function createEnvironmentsApp(context: ApplicationContext): ApplicationI
         ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
         ctx.fillText(ellipsis(ctx, environment.detail, cardWidth - 36), x + 18, y + 51, cardWidth - 36);
         if (environment.gallery) {
-          actions.push(drawButton(ctx, x + 16, y + cardHeight - 46, cardWidth - 32, 32, 'Open gallery', () => importFromGallery(pageSize), false, environment.colors[1]));
+          actions.push(drawButton(ctx, x + 16, y + cardHeight - 46, cardWidth - 32, 32, 'Open gallery', () => importFromGallery(pageSize), false, environment.colors[1], !context.isVrActive()));
           return;
         }
-        actions.push(drawButton(ctx, x + 16, y + cardHeight - 46, environment.custom ? cardWidth - 122 : cardWidth - 32, 32, settings.environment === environment.id ? 'Active environment' : 'Enter environment', () => context.setEnvironment(environment.id as EnvironmentId), settings.environment === environment.id, environment.colors[1]));
+        actions.push(drawButton(ctx, x + 16, y + cardHeight - 46, environment.custom ? cardWidth - 122 : cardWidth - 32, 32, settings.environment === environment.id ? 'Active environment' : 'Enter environment', () => context.setEnvironment(environment.id as EnvironmentId), settings.environment === environment.id, environment.colors[1], settings.environment !== environment.id));
         if (environment.custom) actions.push(drawButton(ctx, x + cardWidth - 94, y + cardHeight - 46, 78, 32, 'Delete', () => {
           void context.requestConfirm(`Delete ${environment.name} from this device?`).then(async (confirmed) => {
             if (!confirmed) return;
@@ -565,49 +793,128 @@ export function createEnvironmentsApp(context: ApplicationContext): ApplicationI
         }, false, '#ff9da8'));
       });
     },
-    pointer: (x, y) => actionAt(actions, x, y),
+    pointer: (x, y, event) => isTapEvent(event) && actionAt(actions, x, y),
   };
+}
+
+export function windowManagerLayout(width: number): { compactHeader: boolean; compactRows: boolean; listTop: number; rowStep: number; cardHeight: number; statusWidth: number; textWidth: number; headerActions: SystemLayoutRect[]; controls: SystemLayoutRect[] } {
+  const compactHeader = width < 520;
+  const compactRows = width < 720;
+  const actionWidth = compactHeader ? (width - 44) / 2 : 188;
+  const headerActions = compactHeader
+    ? [
+      { x: 16, y: 40, width: actionWidth, height: 32 },
+      { x: 28 + actionWidth, y: 40, width: actionWidth, height: 32 },
+    ]
+    : [
+      { x: width - 204, y: 8, width: 188, height: 28 },
+      { x: width - 408, y: 8, width: 188, height: 28 },
+    ];
+  const controlWidth = compactRows ? (width - 72) / 5 : 62;
+  const offsets = [430, 362, 226, 158, 90];
+  const controls = Array.from({ length: 5 }, (_, index): SystemLayoutRect => compactRows
+    ? { x: 24 + index * (controlWidth + 6), y: 58, width: controlWidth, height: 34 }
+    : { x: width - offsets[index], y: 14, width: 62, height: 34 });
+  return {
+    compactHeader,
+    compactRows,
+    listTop: compactHeader ? 84 : 44,
+    rowStep: compactRows ? 112 : 70,
+    cardHeight: compactRows ? 104 : 62,
+    statusWidth: Math.max(1, compactHeader ? width - 36 : width - 430),
+    textWidth: Math.max(1, width - (compactRows ? 86 : 500)),
+    headerActions,
+    controls,
+  };
+}
+
+function windowListScrollMaximum(count: number, width: number, height: number): number {
+  const layout = windowManagerLayout(width);
+  return Math.max(0, count * layout.rowStep - Math.max(0, height - layout.listTop - 16));
 }
 
 export function createWindowManagerApp(context: ApplicationContext): ApplicationInstance {
   const actions: CanvasAction[] = [];
+  const rows: Array<{ y: number; height: number; window: WindowState }> = [];
+  let scroll = 0;
+
+  const scrollContent = (deltaY: number): boolean => {
+    if (!Number.isFinite(deltaY)) return false;
+    const windows = context.listWindows();
+    const maximum = windowListScrollMaximum(windows.length, context.window.canvas.width, context.window.canvas.height - WINDOW_CHROME_HEIGHT);
+    scroll = Math.max(0, Math.min(maximum, scroll + deltaY));
+    context.window.requestRender();
+    return true;
+  };
+
   return {
     render: (ctx, width, height) => {
       actions.length = 0;
+      rows.length = 0;
       const windows = context.listWindows();
+      const layout = windowManagerLayout(width);
+      const maximum = windowListScrollMaximum(windows.length, width, height);
+      scroll = Math.max(0, Math.min(maximum, scroll));
       ctx.fillStyle = '#9aacc4';
       ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
-      ctx.fillText(`${windows.length} spatial window${windows.length === 1 ? '' : 's'} • positions save automatically`, 18, 28);
+      const status = `${windows.length} spatial window${windows.length === 1 ? '' : 's'} • positions save automatically`;
+      ctx.fillText(ellipsis(ctx, status, layout.statusWidth), 18, 28, layout.statusWidth);
       if (!windows.length) {
         drawEmptyState(ctx, width, height - 20, 'No open windows', 'Open an app from the launcher to begin.');
         return;
       }
       const focused = [...windows].sort((a, b) => b.z - a.z)[0];
-      actions.push(drawButton(ctx, width - 204, 8, 188, 28, 'Arrange around me', () => context.arrangeWindows()));
-      actions.push(drawButton(ctx, width - 408, 8, 188, 28, focused?.anchor ? 'Unanchor focused' : 'Anchor focused', () => {
+      const [arrange, anchorFocused] = layout.headerActions;
+      actions.push(drawButton(ctx, arrange.x, arrange.y, arrange.width, arrange.height, 'Arrange around me', () => context.arrangeWindows()));
+      actions.push(drawButton(ctx, anchorFocused.x, anchorFocused.y, anchorFocused.width, anchorFocused.height, focused?.anchor ? 'Unanchor focused' : 'Anchor focused', () => {
         if (focused) context.toggleWindowAnchor(focused.id);
       }, focused?.anchor !== undefined));
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(12, layout.listTop, width - 24, Math.max(0, height - layout.listTop - 10));
+      ctx.clip();
+      ctx.translate(0, -scroll);
       windows.forEach((window: WindowState, index) => {
-        const y = 48 + index * 70;
-        if (y + 64 > height - 8) return;
-        fillRoundedRect(ctx, 16, y, width - 32, 62, 12, window.minimized ? 'rgba(255,255,255,.025)' : 'rgba(255,255,255,.045)');
+        const y = layout.listTop + 4 + index * layout.rowStep;
+        const cardHeight = layout.cardHeight;
+        rows.push({ y: y - scroll, height: cardHeight, window });
+        fillRoundedRect(ctx, 16, y, width - 32, cardHeight, 12, window.minimized ? 'rgba(255,255,255,.025)' : 'rgba(255,255,255,.045)');
         ctx.fillStyle = window.minimized ? '#75859b' : '#75e7ff';
         ctx.font = '600 16px -apple-system, BlinkMacSystemFont, sans-serif';
         ctx.fillText('▣', 30, y + 24);
         ctx.fillStyle = '#e8f2ff';
         ctx.font = '600 11px -apple-system, BlinkMacSystemFont, sans-serif';
-        ctx.fillText(ellipsis(ctx, window.title, width - 500), 56, y + 22, width - 500);
+        ctx.fillText(ellipsis(ctx, window.title, layout.textWidth), 56, y + 22, layout.textWidth);
         ctx.fillStyle = '#9aacc4';
         ctx.font = '9px -apple-system, BlinkMacSystemFont, sans-serif';
         const positioning = window.anchor ? `${window.anchorKind ?? 'world'} anchor` : window.mode;
-        ctx.fillText(`${positioning} • z ${window.position.z.toFixed(1)}${window.minimized ? ' • minimized' : ''}`, 56, y + 39, width - 500);
-        actions.push(drawButton(ctx, width - 430, y + 14, 62, 34, window.anchor ? 'Release' : 'Anchor', () => context.toggleWindowAnchor(window.id), window.anchor !== undefined, '#d9fff2'));
-        actions.push(drawButton(ctx, width - 362, y + 14, 62, 34, 'Near', () => context.moveWindowDepth(window.id, 0.5)));
-        actions.push(drawButton(ctx, width - 226, y + 14, 62, 34, 'Far', () => context.moveWindowDepth(window.id, -0.5)));
-        actions.push(drawButton(ctx, width - 158, y + 14, 62, 34, 'Focus', () => context.focusWindow(window.id)));
-        actions.push(drawButton(ctx, width - 90, y + 14, 62, 34, 'Close', () => context.closeWindow(window.id), false, '#ff9da8'));
+        const detail = `${positioning} • z ${window.position.z.toFixed(1)}${window.minimized ? ' • minimized' : ''}`;
+        ctx.fillText(ellipsis(ctx, detail, layout.textWidth), 56, y + 39, layout.textWidth);
+        const controls = [
+          { label: window.anchor ? 'Release' : 'Anchor', action: () => context.toggleWindowAnchor(window.id), active: window.anchor !== undefined, accent: '#d9fff2' },
+          { label: 'Near', action: () => context.moveWindowDepth(window.id, 0.5), active: false, accent: '#75e7ff' },
+          { label: 'Far', action: () => context.moveWindowDepth(window.id, -0.5), active: false, accent: '#75e7ff' },
+          { label: 'Focus', action: () => context.focusWindow(window.id), active: false, accent: '#75e7ff' },
+          { label: 'Close', action: () => context.closeWindow(window.id), active: false, accent: '#ff9da8' },
+        ];
+        controls.forEach((control, controlIndex) => {
+          const rect = layout.controls[controlIndex];
+          actions.push(drawButton(ctx, rect.x, y + rect.y, rect.width, rect.height, control.label, control.action, control.active, control.accent));
+        });
       });
+      ctx.restore();
     },
-    pointer: (x, y) => actionAt(actions, x, y),
+    pointer: (x, y, event) => {
+      if (event.type === 'pointermove' && event.buttons === 1) {
+        scrollContent(-event.movementY);
+        return true;
+      }
+      if (!isTapEvent(event)) return false;
+      if (actionAt(actions, x, y)) return true;
+      const row = rows.find((candidate) => y >= candidate.y && y <= candidate.y + candidate.height);
+      if (row) context.focusWindow(row.window.id);
+      return row !== undefined;
+    },
+    scroll: scrollContent,
   };
 }

@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { sanitizeSettings } from '../src/core/settings';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { loadWindowRecords, sanitizeSettings, saveWindowRecords } from '../src/core/settings';
 import { DEFAULT_SETTINGS } from '../src/types';
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe('settings validation', () => {
   it('uses safe defaults for invalid values', () => {
@@ -90,5 +92,42 @@ describe('settings validation', () => {
       expect(sanitizeSettings({ environment }).environment).toBe(DEFAULT_SETTINGS.environment);
     }
     expect(sanitizeSettings({ environment: 'custom:bad/id' }).environment).toBe(DEFAULT_SETTINGS.environment);
+  });
+
+  it('persists only sanitized window geometry and removes legacy application content', () => {
+    const values = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+    });
+    const legacy = {
+      id: 'notes-window',
+      appId: 'notes',
+      title: 'Private note title',
+      position: { x: 1, y: 2, z: -6, privateValue: 'hidden' },
+      quaternion: { x: 0, y: 0, z: 0, w: 1 },
+      size: { width: 4, height: 2.5 },
+      rotation: { x: 0, y: 0, z: 0 },
+      mode: 'world',
+      minimized: false,
+      maximized: false,
+      z: 1,
+      appState: { body: 'secret note', apiKey: 'secret-key' },
+    };
+    values.set('vision.windows.v1', JSON.stringify([legacy]));
+
+    const restored = loadWindowRecords();
+    expect(restored).toHaveLength(1);
+    expect(restored[0]).toMatchObject({ id: 'notes-window', appId: 'notes', position: { x: 1, y: 2, z: -6 } });
+    expect(restored[0]).not.toHaveProperty('appState');
+    expect(restored[0]).not.toHaveProperty('title');
+    const stored = values.get('vision.windows.v1')!;
+    expect(stored).not.toContain('secret note');
+    expect(stored).not.toContain('secret-key');
+    expect(stored).not.toContain('Private note title');
+    expect(stored).not.toContain('privateValue');
+
+    expect(saveWindowRecords([{ ...legacy, appState: { body: 'another secret' } }])).toBe(true);
+    expect(values.get('vision.windows.v1')).not.toContain('another secret');
   });
 });

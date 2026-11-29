@@ -3,6 +3,7 @@ import type { NormalizedLandmark } from '@mediapipe/tasks-vision';
 import { RotatedVideoFrame } from '../core/cameraFrame';
 import { normalizeSourceAngle } from '../core/cameraPresentation';
 import { applyPinchHysteresis } from './handMapping';
+import { HandClient, type WorkerHandResult } from './handClient';
 
 export type Handedness = 'Left' | 'Right' | 'Unknown';
 
@@ -117,11 +118,13 @@ export class HandObservationTracker {
 
 export class HandTracker {
   private landmarker: HandLandmarker | null = null;
+  private handClient: HandClient | null = null;
   private loading: Promise<void> | null = null;
   private loadingGeneration = 0;
   private lastVideoTime = -1;
   private lastDetectionTime = -Infinity;
   private lastInferenceTimestamp = -Infinity;
+  private lastWorkerResultId = 0;
   private minDetectionInterval = 80;
   private resultSequence = 0;
   private generation = 0;
@@ -145,6 +148,11 @@ export class HandTracker {
       return false;
     }
     if (this.active) return true;
+    if (this.handClient) {
+      this.active = true;
+      this.onStatus('Hand tracking active. Show one hand to the tracking camera.');
+      return true;
+    }
     if (this.landmarker) {
       this.active = true;
       this.onStatus('Hand tracking active. Show one hand to the tracking camera.');
@@ -173,6 +181,35 @@ export class HandTracker {
   }
 
   private async load(generation: number): Promise<void> {
+    let client: HandClient | null = null;
+    try {
+      client = new HandClient(MODEL_URL, WASM_PATH, (id, result) => {
+        if (this.handClient !== client || !this.active) return;
+        this.applyWorkerResult(id, result);
+      }, (message) => {
+        if (this.handClient !== client) return;
+        this.handClient?.dispose();
+        this.handClient = null;
+        this.active = false;
+        this.observations.reset();
+        this.lastVideoTime = -1;
+        this.lastResult = emptyResult(++this.resultSequence, performance.now());
+        this.onStatus(`Hand tracking stopped: ${message}.`, true);
+      });
+      this.handClient = client;
+      await client.initialize();
+      if (generation !== this.generation || this.disposed) {
+        client.dispose();
+        if (this.handClient === client) this.handClient = null;
+        throw new Error('Hand tracking request cancelled.');
+      }
+      return;
+    } catch (error) {
+      client?.dispose();
+      if (this.handClient === client) this.handClient = null;
+      if (generation !== this.generation || this.disposed) throw error;
+      this.onStatus('Worker inference is unavailable; using compatibility inference.');
+    }
     const vision = await FilesetResolver.forVisionTasks(WASM_PATH);
     const options = {
       runningMode: 'VIDEO' as const,
@@ -205,19 +242,48 @@ export class HandTracker {
     this.active = false;
     this.lastVideoTime = -1;
     this.lastDetectionTime = -Infinity;
-    this.lastInferenceTimestamp = -Infinity;
     this.minDetectionInterval = 80;
     this.observations.reset();
+    if (this.loading) {
+      this.handClient?.dispose();
+      this.handClient = null;
+      this.loading = null;
+    } else {
+      this.handClient?.cancel();
+    }
     this.lastResult = emptyResult(++this.resultSequence, performance.now());
     this.onStatus('Hand tracking off.');
   }
 
+  private applyWorkerResult(id: number, result: WorkerHandResult): void {
+    if (id <= this.lastWorkerResultId) return;
+    this.lastWorkerResultId = id;
+    const hands = this.observations.update(
+      result.landmarks as NormalizedLandmark[][],
+      result.handednesses,
+      result.width,
+      result.height,
+    );
+    const pinchDistances = hands.map((hand) => hand.pinchDistance);
+    this.minDetectionInterval = Math.min(250, Math.max(80, result.inferenceMs * 1.2));
+    this.lastResult = {
+      hands,
+      landmarks: result.landmarks as NormalizedLandmark[][],
+      pinchDistances,
+      pinchDistance: pinchDistances[0] ?? null,
+      pinching: hands[0]?.pinching ?? false,
+      sequence: ++this.resultSequence,
+      updatedAt: performance.now(),
+    };
+  }
+
   detect(video: HTMLVideoElement, sourceAngle = 0): HandTrackingResult {
-    if (!this.active || !this.landmarker || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return this.lastResult;
+    if (!this.active || (!this.landmarker && !this.handClient) || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return this.lastResult;
     sourceAngle = normalizeSourceAngle(sourceAngle);
     if (sourceAngle !== this.lastSourceAngle) {
       this.lastSourceAngle = sourceAngle;
       this.lastVideoTime = -1;
+      this.handClient?.cancel();
       this.observations.reset();
       this.lastResult = emptyResult(++this.resultSequence, performance.now());
     }
@@ -229,6 +295,12 @@ export class HandTracker {
     this.lastDetectionTime = now;
     const timestamp = Math.max(now, this.lastInferenceTimestamp + 100);
     this.lastInferenceTimestamp = timestamp;
+    if (this.handClient) {
+      this.handClient.submit(video, sourceAngle, timestamp);
+      return this.lastResult;
+    }
+    const landmarker = this.landmarker;
+    if (!landmarker) return this.lastResult;
     const started = now;
     try {
       const rotated = sourceAngle === 0 ? null : this.rotatedFrame.get(video, sourceAngle);
@@ -236,7 +308,7 @@ export class HandTracker {
       const input = rotated?.canvas ?? video;
       const sourceWidth = rotated?.width ?? video.videoWidth ?? 1;
       const sourceHeight = rotated?.height ?? video.videoHeight ?? 1;
-      const result = this.landmarker.detectForVideo(input, timestamp);
+      const result = landmarker.detectForVideo(input, timestamp);
       this.minDetectionInterval = Math.min(250, Math.max(80, (performance.now() - started) * 1.5));
       const hands = this.observations.update(
         result.landmarks,
@@ -271,5 +343,7 @@ export class HandTracker {
     this.observations.reset();
     this.landmarker?.close();
     this.landmarker = null;
+    this.handClient?.dispose();
+    this.handClient = null;
   }
 }

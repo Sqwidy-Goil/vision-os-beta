@@ -49,7 +49,17 @@ function createTestWindow(appState: unknown = { value: 1 }, orientation?: Window
     createRadialGradient: vi.fn(() => gradient),
   };
   const canvas = { width: 0, height: 0, getContext: vi.fn(() => context) } as unknown as HTMLCanvasElement;
-  vi.stubGlobal('document', { createElement: vi.fn(() => canvas) });
+  vi.stubGlobal('document', {
+    createElement: vi.fn((tag: string) => tag === 'canvas' ? canvas : {
+      style: {},
+      dataset: {},
+      className: '',
+      setAttribute: vi.fn(),
+      removeAttribute: vi.fn(),
+      append: vi.fn(),
+      remove: vi.fn(),
+    }),
+  });
   const instance: ApplicationInstance = {
     render: vi.fn(),
     restore: vi.fn(),
@@ -211,7 +221,7 @@ describe('spatial window state', () => {
     expect(roundTrip?.restore?.position).toEqual(original.position);
     expect(roundTrip?.restore?.size).toEqual(original.size);
     expectQuaternion(roundTrip!.restore!.quaternion, original.quaternion);
-    expect(roundTrip?.appState).toEqual({ query: 'saved' });
+    expect(roundTrip?.appState).toBeUndefined();
   });
 
   it('restores pinned windows as immutable world placements', () => {
@@ -360,6 +370,11 @@ describe('spatial window state', () => {
     const gradient = { addColorStop: vi.fn() };
     const fillText = vi.fn();
     const canvasContext = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      translate: vi.fn(),
+      rect: vi.fn(),
+      clip: vi.fn(),
       beginPath: vi.fn(),
       moveTo: vi.fn(),
       arcTo: vi.fn(),
@@ -376,12 +391,12 @@ describe('spatial window state', () => {
     const before = JSON.stringify(state);
     app.render(canvasContext, 1024, 640, 0);
     expect(fillText.mock.calls.some(([label]) => /table/i.test(String(label)))).toBe(false);
-    app.pointer?.(710, 22, {} as PointerEvent);
-    app.pointer?.(625, 79, {} as PointerEvent);
-    app.pointer?.(693, 79, {} as PointerEvent);
-    app.pointer?.(829, 79, {} as PointerEvent);
-    app.pointer?.(897, 79, {} as PointerEvent);
-    app.pointer?.(965, 79, {} as PointerEvent);
+    app.pointer?.(710, 22, { type: 'pointerup' } as PointerEvent);
+    app.pointer?.(625, 79, { type: 'pointerup' } as PointerEvent);
+    app.pointer?.(693, 79, { type: 'pointerup' } as PointerEvent);
+    app.pointer?.(829, 79, { type: 'pointerup' } as PointerEvent);
+    app.pointer?.(897, 79, { type: 'pointerup' } as PointerEvent);
+    app.pointer?.(965, 79, { type: 'pointerup' } as PointerEvent);
     expect(context.toggleWindowAnchor).toHaveBeenNthCalledWith(1, state.id);
     expect(context.toggleWindowAnchor).toHaveBeenNthCalledWith(2, state.id);
     expect(context.moveWindowDepth).toHaveBeenNthCalledWith(1, state.id, 0.5);

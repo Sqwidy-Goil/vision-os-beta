@@ -112,6 +112,13 @@ export class SpatialScanner {
     this.previousFeatures = [];
   }
 
+  resume(): void {
+    this.previousFeatures = [];
+    this.previousGray = new Float32Array();
+    this.scanning = true;
+    this.lastCapture = 0;
+  }
+
   reset(): void {
     this.stop();
     this.points = [];

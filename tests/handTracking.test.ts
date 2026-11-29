@@ -3,6 +3,21 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { NormalizedLandmark } from '@mediapipe/tasks-vision';
 import { HandObservationTracker, HandTracker, measurePinchDistance } from '../src/tracking/handTracking';
 
+class InitializingWorker {
+  static instances: InitializingWorker[] = [];
+  terminated = false;
+
+  constructor() {
+    InitializingWorker.instances.push(this);
+  }
+
+  postMessage(): void {}
+
+  terminate(): void {
+    this.terminated = true;
+  }
+}
+
 function hand(wristX: number, pinchDistance: number): NormalizedLandmark[] {  const points: NormalizedLandmark[] = Array.from({ length: 21 }, (_, index) => ({
     x: wristX + index * 0.001,
     y: 0.5 - index * 0.005,
@@ -108,6 +123,44 @@ describe('production hand observations', () => {
     expect(next.sequence).toBe(2);
     expect(next.updatedAt).toBe(1100);
     expect(detectForVideo).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps inference timestamps monotonic when tracking is disabled and re-enabled', async () => {
+    vi.stubGlobal('HTMLMediaElement', { HAVE_CURRENT_DATA: 4 });
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    const detectForVideo = vi.fn<(input: HTMLVideoElement, timestamp: number) => unknown>(() => ({
+      landmarks: [hand(0.3, 0.1)],
+      handednesses: [[{ categoryName: 'Right' }]],
+    }));
+    const tracker = new HandTracker(vi.fn());
+    tracker.active = true;
+    (tracker as unknown as { landmarker: unknown }).landmarker = { detectForVideo };
+    const video = { readyState: 4, currentTime: 1, videoWidth: 1000, videoHeight: 1000 } as HTMLVideoElement;
+
+    tracker.detect(video);
+    tracker.disable();
+    now.mockReturnValue(1050);
+    video.currentTime = 2;
+    await tracker.enable();
+    tracker.detect(video);
+
+    expect(detectForVideo.mock.calls.map((call) => call[1])).toEqual([1000, 1100]);
+  });
+
+  it.each(['disable', 'dispose'] as const)('terminates hand-worker initialization when %s is called', async (action) => {
+    InitializingWorker.instances = [];
+    vi.stubGlobal('WebAssembly', {});
+    vi.stubGlobal('Worker', InitializingWorker);
+    vi.stubGlobal('createImageBitmap', vi.fn());
+    const tracker = new HandTracker(vi.fn());
+
+    const enabling = tracker.enable();
+    expect(InitializingWorker.instances).toHaveLength(1);
+    tracker[action]();
+
+    await expect(enabling).resolves.toBe(false);
+    expect(InitializingWorker.instances[0].terminated).toBe(true);
+    expect(tracker.active).toBe(false);
   });
 
   it('rejects invalid pinch measurements', () => {

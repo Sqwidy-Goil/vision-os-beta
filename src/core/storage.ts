@@ -1,4 +1,4 @@
-import type { StoredFile } from '../types';
+import type { StoredFile, StoredFileMetadata } from '../types';
 
 const DATABASE_NAME = 'vision-os-beta';
 const DATABASE_VERSION = 1;
@@ -76,6 +76,27 @@ export class LocalStorage {
   async listFiles(): Promise<StoredFile[]> {
     const records = await this.transaction<StoredFile[]>('files', 'readonly', (store) => store.getAll() as IDBRequest<StoredFile[]>);
     return records.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  async listFileMetadata(): Promise<StoredFileMetadata[]> {
+    await this.open();
+    const database = this.database;
+    if (!database) throw new Error('Local storage is unavailable.');
+    return new Promise((resolve, reject) => {
+      const records: StoredFileMetadata[] = [];
+      const transaction = database.transaction('files', 'readonly');
+      const request = transaction.objectStore('files').openCursor();
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        const { id, name, type, size, createdAt } = cursor.value as StoredFile;
+        records.push({ id, name, type, size, createdAt });
+        cursor.continue();
+      };
+      transaction.oncomplete = () => resolve(records.sort((a, b) => b.createdAt - a.createdAt));
+      transaction.onerror = () => reject(transaction.error ?? new Error('Could not list local files.'));
+      transaction.onabort = () => reject(transaction.error ?? new Error('Local storage listing was aborted.'));
+    });
   }
 
   async list<T>(): Promise<Array<{ key: string; value: T }>> {

@@ -12,12 +12,12 @@ function emitMotion(timestamp: number, rotationRate: RotationRate | null): void 
   globalThis.dispatchEvent(event);
 }
 
-function emitOrientation(): void {
+function emitOrientation(alpha = 10, beta = 20, gamma = 30): void {
   const event = new Event('deviceorientation');
   Object.defineProperties(event, {
-    alpha: { value: 10 },
-    beta: { value: 20 },
-    gamma: { value: 30 },
+    alpha: { value: alpha },
+    beta: { value: beta },
+    gamma: { value: gamma },
   });
   globalThis.dispatchEvent(event);
 }
@@ -130,6 +130,49 @@ describe('MotionController gyro samples', () => {
     expect(sample?.angularVelocity.x).toBeCloseTo(Math.PI / 6);
     expect(sample?.angularVelocity.y).toBeCloseTo(-Math.PI / 3);
     expect(sample?.angularVelocity.z).toBeCloseTo(-Math.PI / 2);
+  });
+
+  it('rotates the view when the head turns in landscape', async () => {
+    const motion = createMotion();
+    setScreenAngle(90);
+    await motion.enable({ gyro: true, landscapeOnly: true });
+
+    emitOrientation(0, 90, 0);
+    const initial = motion.getTarget()!;
+    emitOrientation(45, 90, 0);
+    const turned = motion.getTarget()!;
+
+    expect(initial.angleTo(turned)).toBeGreaterThan(0.2);
+  });
+
+  it('ignores portrait readings in landscape-only mode and recalibrates in landscape', async () => {
+    const motion = createMotion();
+    setScreenAngle(90);
+    await motion.enable({ gyro: true, landscapeOnly: true });
+    emitOrientation(0, 90, 0);
+    expect(motion.hasData).toBe(true);
+
+    setScreenAngle(0);
+    globalThis.dispatchEvent(new Event('orientationchange'));
+    emitOrientation(90, 90, 0);
+    expect(motion.hasData).toBe(false);
+    expect(motion.getTarget()).toBeNull();
+
+    setScreenAngle(270);
+    globalThis.dispatchEvent(new Event('orientationchange'));
+    emitOrientation(20, 90, 0);
+    expect(motion.hasData).toBe(true);
+    expect(motion.getTarget()).not.toBeNull();
+  });
+
+  it('uses the legacy iPhone orientation angle when the modern angle is unavailable', async () => {
+    vi.stubGlobal('screen', { orientation: { type: 'portrait-primary' } });
+    vi.stubGlobal('orientation', 90);
+    const motion = createMotion();
+    await motion.enable({ landscapeOnly: true });
+
+    emitOrientation(0, 90, 0);
+    expect(motion.hasData).toBe(true);
   });
 
   it('preserves the calibrated forward direction when the screen rotates', async () => {

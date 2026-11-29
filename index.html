@@ -2,7 +2,8 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self' https://www.googleapis.com https://accounts.spotify.com https://api.spotify.com https://api.openai.com ws: wss:; frame-src https:; object-src 'none'; base-uri 'self'; form-action 'self'" />
     <meta name="theme-color" content="#07111f" />
     <meta name="background-color" content="#07111f" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -16,8 +17,9 @@
   </head>
   <body>
     <div id="app">
-      <canvas id="spatial-canvas" aria-label="Interactive 3D spatial workspace"></canvas>
-      <div id="dom-layer" aria-hidden="true"></div>
+      <canvas id="spatial-canvas" aria-label="Interactive 3D spatial workspace" aria-describedby="workspace-instructions"></canvas>
+      <p id="workspace-instructions" class="sr-only">Open Apps to launch programs. Use the focused window controls with a keyboard or pointer outside VR. Inside VR, only hand pointing and pinch or dwell activation navigate the workspace.</p>
+      <div id="dom-layer"></div>
       <div class="vignette"></div>
 
       <header class="topbar glass">
@@ -35,10 +37,10 @@
           <span id="spatial-status" class="status-pill muted"><i></i><span>Spatial off</span></span>
         </div>
         <div class="topbar-actions">
-          <button id="motion-button" class="icon-button" type="button" aria-label="Enable motion controls" title="Motion controls">
+          <button id="motion-button" class="icon-button" type="button" aria-label="Enable motion controls" aria-pressed="false" title="Motion controls">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/><circle cx="12" cy="12" r="4"/></svg>
           </button>
-          <button id="camera-button" class="icon-button" type="button" aria-label="Enable rear camera" title="Rear camera">
+          <button id="camera-button" class="icon-button" type="button" aria-label="Enable rear camera" aria-pressed="false" title="Rear camera">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h4l2-3h4l2 3h4v13H4z"/><circle cx="12" cy="13" r="4"/></svg>
           </button>
           <button id="hands-button" class="icon-button" type="button" aria-label="Enable hand controls" aria-pressed="false" title="Hand controls">
@@ -50,17 +52,17 @@
           <button id="guide-button" class="icon-button" type="button" aria-label="Open controls guide" title="Controls guide">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-1 .6-1.5 1-1.5 2M12 17h.01"/></svg>
           </button>
-          <button id="settings-button" class="icon-button" type="button" aria-label="Open settings" title="Settings">
+          <button id="settings-button" class="icon-button" type="button" aria-label="Open settings" aria-expanded="false" aria-controls="settings-panel" title="Settings">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/><path d="m19 13 2 1-2 3-2-1a7 7 0 0 1-3 1l-1 2h-4l-1-2a7 7 0 0 1-3-1l-2 1-2-3 2-1a7 7 0 0 1 0-4l-2-1 2-3 2 1a7 7 0 0 1 3-1l1-2h4l1 2a7 7 0 0 1 3 1l2-1 2 3-2 1a7 7 0 0 1 0 4Z"/></svg>
           </button>
-          <button id="vr-button" class="vr-button" type="button">
+          <button id="vr-button" class="vr-button" type="button" aria-label="Enter VR" aria-pressed="false">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h18v8H3zM7 8l1-3h8l1 3"/><circle cx="7" cy="12" r="1.5"/><circle cx="17" cy="12" r="1.5"/></svg>
             <span>Enter VR</span>
           </button>
         </div>
       </header>
 
-      <aside id="launcher" class="launcher glass" aria-label="Application launcher">
+      <aside id="launcher" class="launcher glass" aria-label="Application launcher" aria-hidden="true" inert>
         <div class="panel-heading">
           <div><span class="eyebrow">SPATIAL WORKSPACE</span><h1>Launch something</h1></div>
           <button id="launcher-close" class="icon-button small" type="button" aria-label="Close launcher">×</button>
@@ -69,7 +71,7 @@
         <p class="launcher-hint">Each app opens as an independent floating window. Drag to move, pinch to resize, scroll to change depth.</p>
       </aside>
 
-      <aside id="utility-panel" class="utility-panel glass" aria-label="Workspace tools">
+      <aside id="utility-panel" class="utility-panel glass" aria-label="Workspace tools" aria-hidden="true" inert>
         <div class="panel-heading">
           <div><span id="utility-eyebrow" class="eyebrow">WORKSPACE TOOLS</span><h2 id="utility-title">Library</h2></div>
           <button id="utility-close" class="icon-button small" type="button" aria-label="Close tool panel">×</button>
@@ -90,7 +92,7 @@
 
       <footer class="dock-wrap">
         <div class="dock glass">
-          <button id="launcher-button" class="dock-button active" type="button" aria-label="Open launcher">
+          <button id="launcher-button" class="dock-button active" type="button" aria-label="Open launcher" aria-expanded="false" aria-controls="launcher">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
             <span>Apps</span>
           </button>
@@ -106,11 +108,11 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/><circle cx="12" cy="12" r="3"/></svg>
             <span>Scan</span>
           </button>
-          <button id="library-button" class="dock-button" type="button" aria-label="Open shared media library">
+          <button id="library-button" class="dock-button" type="button" aria-label="Open shared media library" aria-expanded="false" aria-controls="utility-panel">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM8 5v14M12 9h5M12 13h5"/></svg>
             <span>Library</span>
           </button>
-          <button id="ai-button" class="dock-button" type="button" aria-label="Open AI assistant">
+          <button id="ai-button" class="dock-button" type="button" aria-label="Open AI assistant" aria-expanded="false" aria-controls="utility-panel">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2Z"/><path d="m19 17 .8 2.2L22 20l-2.2.8L19 23l-.8-2.2L16 20l2.2-.8Z"/></svg>
             <span>AI</span>
           </button>
@@ -125,7 +127,7 @@
         </div>
       </footer>
 
-      <section id="settings-panel" class="settings-panel glass" aria-label="Settings">
+      <section id="settings-panel" class="settings-panel glass" aria-label="Settings" aria-hidden="true" inert>
         <div class="panel-heading">
           <div><span class="eyebrow">CONTROL CENTER</span><h2>Space settings</h2></div>
           <button id="settings-close" class="icon-button small" type="button" aria-label="Close settings">×</button>
@@ -188,7 +190,7 @@
         <div class="vr-hud-label">CARDBOARD MODE <span>•</span> HAND-ONLY CONTROL</div>
       </div>
 
-      <div id="modal-backdrop" class="modal-backdrop">
+      <div id="modal-backdrop" class="modal-backdrop" aria-hidden="true" inert>
         <section id="modal" class="modal glass" role="dialog" aria-modal="true" aria-labelledby="modal-title">
           <div class="panel-heading"><h2 id="modal-title"></h2><button id="modal-close" class="icon-button small" type="button" aria-label="Close dialog">×</button></div>
           <div id="modal-content"></div>

@@ -67,6 +67,7 @@ export interface CustomEnvironment {
   fileId: string;
   width: number;
   height: number;
+  size?: number;
   createdAt: number;
 }
 
@@ -108,6 +109,8 @@ export interface StoredFile {
   createdAt: number;
   blob: Blob;
 }
+
+export type StoredFileMetadata = Omit<StoredFile, 'blob'>;
 
 export interface ScanPoint {
   x: number;
@@ -177,6 +180,7 @@ export interface ApplicationContext {
   requestText: (options: TextRequestOptions) => Promise<string | null>;
   requestConfirm: (message: string) => Promise<boolean>;
   openSharedFile: (appId: 'photos' | 'video', file: StoredFile) => void;
+  openApp: (appId: string) => void;
   isVrActive: () => boolean;
   confirm: (message: string) => Promise<boolean>;
   getSettings: () => AppSettings;

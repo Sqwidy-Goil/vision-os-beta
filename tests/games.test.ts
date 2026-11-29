@@ -198,6 +198,7 @@ describe('Echo', () => {
     expect(snapshot<EchoSnapshot>(app).sequence).toHaveLength(1);
     advance(app, 900);
     expect(snapshot<EchoSnapshot>(app).phase).toBe('repeat');
+    app.render(harness.ctx, WIDTH, HEIGHT, 0);
 
     const first = snapshot<EchoSnapshot>(app).sequence[0];
     const firstPoint = center(echoPadRect(CONTENT, first));
@@ -205,8 +206,10 @@ describe('Echo', () => {
     expect(snapshot<EchoSnapshot>(app).round).toBe(2);
     expect(snapshot<EchoSnapshot>(app).sequence).toHaveLength(2);
     expect(snapshot<EchoSnapshot>(app).phase).toBe('watch');
+    app.render(harness.ctx, WIDTH, HEIGHT, 0);
     advance(app, 1700);
     expect(snapshot<EchoSnapshot>(app).phase).toBe('repeat');
+    app.render(harness.ctx, WIDTH, HEIGHT, 0);
 
     const sequence = snapshot<EchoSnapshot>(app).sequence;
     const firstPointAgain = center(echoPadRect(CONTENT, sequence[0]));

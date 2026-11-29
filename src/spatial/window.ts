@@ -27,7 +27,8 @@ import type {
   WindowState,
 } from '../types';
 import { getInterfacePalette } from '../core/theme';
-import { drawWindowChrome, windowHitRegion, WINDOW_CHROME_HEIGHT } from './canvasUi';
+import { beginCanvasActionCapture, capturedCanvasActions, type CanvasAction } from '../applications/ui';
+import { drawWindowChrome, windowHitRegion, WINDOW_CHROME_HEIGHT, WINDOW_CONTROL_OFFSETS, WINDOW_CONTROL_Y } from './canvasUi';
 import { nextWindowMode } from './windowState';
 
 export interface SpatialWindowControls {
@@ -50,6 +51,7 @@ export class SpatialWindow {
   readonly texture: CanvasTexture;
   readonly instance: ApplicationInstance;
   readonly api: SpatialWindowApi;
+  readonly accessibilityRoot = document.createElement('div');
   overlay: HTMLElement | null = null;
   overlayRect: OverlayRect = { x: 0, y: WINDOW_CHROME_HEIGHT, width: this.canvas.width, height: this.canvas.height - WINDOW_CHROME_HEIGHT };
 
@@ -62,6 +64,8 @@ export class SpatialWindow {
   private glassTransparency = 0.78;
   private interfaceAccent = '#75e7ff';
   private hoveredAction: WindowHitRegion['action'] | null = null;
+  private readonly accessibilityButtons: HTMLButtonElement[] = [];
+  private readonly accessibilityChrome = new Map<string, HTMLButtonElement>();
 
   constructor(readonly state: WindowState, readonly definition: ApplicationDefinition, private readonly hooks: WindowHooks, domLayer: HTMLElement) {
     this.canvas.width = 1024;
@@ -71,6 +75,10 @@ export class SpatialWindow {
     this.context = context;
     this.glassTransparency = hooks.getSettings().glassTransparency;
     this.interfaceAccent = getInterfacePalette(hooks.getSettings().palette).accent;
+    this.accessibilityRoot.className = 'canvas-a11y-window';
+    this.accessibilityRoot.setAttribute('role', 'group');
+    this.accessibilityRoot.setAttribute('aria-label', `${definition.name} window`);
+    domLayer.append(this.accessibilityRoot);
     const initialPose = this.normalizedPose(this.currentPose());
     if (initialPose) this.writePose(initialPose);
     if (state.restore) state.restore = this.normalizedPose(state.restore) ?? undefined;
@@ -174,8 +182,37 @@ export class SpatialWindow {
           this.overlayRect = rect ?? { x: 0, y: WINDOW_CHROME_HEIGHT, width: this.canvas.width, height: this.canvas.height - WINDOW_CHROME_HEIGHT };
         }
         this.dirty = true;
+        this.updateAccessibilityActions(capturedCanvasActions(this.context));
       },
     };
+
+    const chromeActions: Array<{ name: string; label: string; action: () => void }> = [
+      { name: 'close', label: `Close ${definition.name}`, action: () => this.api.close() },
+      { name: 'minimize', label: `Minimize ${definition.name}`, action: () => this.api.minimize() },
+      { name: 'maximize', label: `Maximize or restore ${definition.name}`, action: () => this.api.maximize() },
+      { name: 'mode', label: `Change ${definition.name} anchoring mode`, action: () => this.api.cycleMode() },
+      {
+        name: 'rotate',
+        label: `Rotate ${definition.name} by 15 degrees`,
+        action: () => {
+          const pose = this.currentPose();
+          const orientation = new Quaternion(pose.quaternion.x, pose.quaternion.y, pose.quaternion.z, pose.quaternion.w)
+            .normalize()
+            .multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math.PI / 12));
+          this.api.setPose({ ...pose, quaternion: { x: orientation.x, y: orientation.y, z: orientation.z, w: orientation.w } });
+        },
+      },
+      { name: 'roll', label: `Roll ${definition.name} by 10 degrees`, action: () => this.api.roll(Math.PI / 18) },
+      { name: 'depth', label: `Move ${definition.name} closer`, action: () => this.api.moveDepth(-0.35) },
+      { name: 'anchor', label: `Anchor or release ${definition.name}`, action: () => this.api.toggleAnchor() },
+    ];
+    chromeActions.forEach((control, index) => {
+      const button = this.createAccessibilityButton(control.label, this.canvas.width - WINDOW_CONTROL_OFFSETS[index] - 27, WINDOW_CONTROL_Y - 27, 54, 54, control.action);
+      button.dataset.windowAction = control.name;
+      this.accessibilityChrome.set(control.name, button);
+      if (control.name === 'anchor') button.setAttribute('aria-pressed', String(state.anchor !== undefined));
+      if (control.name === 'maximize') button.setAttribute('aria-pressed', String(state.maximized));
+    });
 
     const applicationContext: ApplicationContext = { ...hooks, window: this.api };
     this.instance = definition.create(applicationContext);
@@ -222,7 +259,9 @@ export class SpatialWindow {
     context.rect(0, WINDOW_CHROME_HEIGHT, canvas.width, canvas.height - WINDOW_CHROME_HEIGHT);
     context.clip();
     context.translate(0, WINDOW_CHROME_HEIGHT);
+    beginCanvasActionCapture(context);
     this.instance.render(context, canvas.width, canvas.height - WINDOW_CHROME_HEIGHT, time);
+    this.updateAccessibilityActions(capturedCanvasActions(context));
     context.restore();
     this.frame.material.uniforms.time.value = time / 1000;
     this.texture.needsUpdate = true;
@@ -411,9 +450,70 @@ export class SpatialWindow {
     this.state.schemaVersion = 2;
   }
 
+  private createAccessibilityButton(label: string, x: number, y: number, width: number, height: number, action: () => void): HTMLButtonElement {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'canvas-a11y-button';
+    button.setAttribute('aria-label', label);
+    button.style.left = `${x}px`;
+    button.style.top = `${y}px`;
+    button.style.width = `${width}px`;
+    button.style.height = `${height}px`;
+    button.onclick = () => {
+      this.hooks.focusWindow(this.state.id);
+      action();
+      this.requestRender();
+    };
+    this.accessibilityRoot.append(button);
+    return button;
+  }
+
+  private updateAccessibilityActions(actions: CanvasAction[]): void {
+    const visible = actions.filter((action) => Number.isFinite(action.x) && Number.isFinite(action.y)
+      && Number.isFinite(action.width) && Number.isFinite(action.height)
+      && action.width > 0 && action.height > 0
+      && action.x >= 0 && action.y >= 0
+      && action.x + action.width <= this.canvas.width + 0.5
+      && action.y + action.height <= this.canvas.height - WINDOW_CHROME_HEIGHT + 0.5);
+    while (this.accessibilityButtons.length < visible.length) {
+      this.accessibilityButtons.push(this.createAccessibilityButton('Window control', 0, 0, 1, 1, () => undefined));
+    }
+    while (this.accessibilityButtons.length > visible.length) this.accessibilityButtons.pop()?.remove();
+    const overlayActive = this.overlay !== null && this.overlay.style.visibility !== 'hidden' && this.overlay.style.display !== 'none';
+    visible.forEach((action, index) => {
+      const button = this.accessibilityButtons[index];
+      button.style.left = `${action.x}px`;
+      button.style.top = `${WINDOW_CHROME_HEIGHT + action.y}px`;
+      button.style.width = `${action.width}px`;
+      button.style.height = `${action.height}px`;
+      button.setAttribute('aria-label', action.label ?? `${this.definition.name} control ${index + 1}`);
+      button.disabled = !action.enabled;
+      button.hidden = overlayActive;
+      if (action.pressed === undefined) button.removeAttribute('aria-pressed');
+      else button.setAttribute('aria-pressed', String(action.pressed));
+      button.onclick = () => {
+        if (!action.enabled) return;
+        this.hooks.focusWindow(this.state.id);
+        action.action();
+        this.requestRender();
+      };
+    });
+    const anchor = this.accessibilityChrome.get('anchor');
+    anchor?.setAttribute('aria-pressed', String(this.state.anchor !== undefined));
+    const maximize = this.accessibilityChrome.get('maximize');
+    maximize?.setAttribute('aria-pressed', String(this.state.maximized));
+  }
+
+  setAccessibilityTransform(matrix: number[] | null): void {
+    this.accessibilityRoot.style.display = matrix ? 'block' : 'none';
+    this.accessibilityRoot.setAttribute('aria-hidden', String(!matrix));
+    if (matrix) this.accessibilityRoot.style.transform = `matrix3d(${matrix.join(',')})`;
+  }
+
   destroy(): void {
     this.instance.destroy?.();
     this.overlay?.remove();
+    this.accessibilityRoot.remove();
     this.texture.dispose();
     this.surface.geometry.dispose();
     this.surface.material.dispose();

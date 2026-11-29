@@ -1,5 +1,7 @@
 const API_KEY_STORAGE = 'vision.youtube.apiKey.v1';
 const API_BASE = 'https://www.googleapis.com/youtube/v3';
+let sessionKey: string | null = null;
+let legacyKeyChecked = false;
 
 export interface YouTubeVideo {
   id: string;
@@ -29,24 +31,33 @@ interface YouTubeSearchResponse {
 }
 
 export function getYouTubeKey(): string | null {
-  try {
-    return globalThis.localStorage?.getItem(API_KEY_STORAGE) ?? null;
-  } catch {
-    return null;
+  if (!legacyKeyChecked) {
+    legacyKeyChecked = true;
+    try {
+      sessionKey = globalThis.localStorage?.getItem(API_KEY_STORAGE)?.trim() || null;
+      globalThis.localStorage?.removeItem(API_KEY_STORAGE);
+    } catch {
+      sessionKey = null;
+    }
   }
+  return sessionKey;
 }
 
 export function rememberYouTubeKey(value: string): void {
   const trimmed = value.trim();
   if (!trimmed) throw new Error('Enter a YouTube Data API v3 key.');
+  sessionKey = trimmed;
+  legacyKeyChecked = true;
   try {
-    globalThis.localStorage.setItem(API_KEY_STORAGE, trimmed);
+    globalThis.localStorage?.removeItem(API_KEY_STORAGE);
   } catch {
-    throw new Error('This browser could not save the YouTube key locally.');
+    return;
   }
 }
 
 export function forgetYouTubeKey(): void {
+  sessionKey = null;
+  legacyKeyChecked = true;
   try {
     globalThis.localStorage?.removeItem(API_KEY_STORAGE);
   } catch {

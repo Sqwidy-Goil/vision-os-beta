@@ -1,5 +1,7 @@
 export const OPENAI_CHAT_COMPLETIONS_URL = 'https://api.openai.com/v1/chat/completions';
 export const DEFAULT_AI_MODEL = 'gpt-4o-mini';
+export const MAX_AI_HISTORY_MESSAGES = 60;
+export const MAX_AI_MESSAGE_LENGTH = 8_000;
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
@@ -8,6 +10,15 @@ export type ChatRole = 'system' | 'user' | 'assistant';
 export interface ChatMessage {
   role: ChatRole;
   content: string;
+}
+
+export function appendBoundedChatMessage(history: ChatMessage[], message: ChatMessage): ChatMessage {
+  const bounded: ChatMessage = { role: message.role, content: message.content.slice(0, MAX_AI_MESSAGE_LENGTH) };
+  history.push(bounded);
+  const overflow = history.length - MAX_AI_HISTORY_MESSAGES;
+  // Drop complete turns so retained history never starts with an orphaned assistant.
+  if (overflow > 0) history.splice(0, overflow + (overflow % 2));
+  return bounded;
 }
 
 export interface SendChatOptions {
@@ -112,7 +123,7 @@ export class OpenAIChatClient {
       if (typeof content !== 'string' || !content.trim()) {
         throw new AIError('OpenAI returned no assistant text.', 'invalid_response');
       }
-      return content;
+      return content.slice(0, MAX_AI_MESSAGE_LENGTH);
     } catch (error: unknown) {
       if (error instanceof AIError) throw error;
       if (timedOut || controller.signal.aborted) throw abortError(timedOut);

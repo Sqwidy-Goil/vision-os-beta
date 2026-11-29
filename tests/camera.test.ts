@@ -8,16 +8,30 @@ class VideoStub {
   autoplay = false;
   paused = false;
   readyState = 0;
+  currentTime = 0;
+  videoWidth = 1280;
+  videoHeight = 720;
+  private hasPlayed = false;
   srcObject: MediaStream | null = null;
-  play = vi.fn(async () => { this.paused = false; this.readyState = 4; });
+  play = vi.fn(async () => {
+    this.paused = false;
+    this.readyState = 4;
+    if (!this.hasPlayed) {
+      this.hasPlayed = true;
+      this.currentTime += 1 / 30;
+    }
+  });
   addEventListener = vi.fn();
+  removeEventListener = vi.fn();
   setAttribute = vi.fn();
 }
 
 function createStream(facingMode: string | null = 'environment') {
   const track = {
     stop: vi.fn(),
+    readyState: 'live',
     addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
     getSettings: vi.fn(() => ({ facingMode })),
   };
   const stream = {
@@ -69,16 +83,26 @@ describe('camera frame drawing', () => {
 describe('RearCamera leases', () => {
   let video: VideoStub;
   let getUserMedia: ReturnType<typeof vi.fn>;
+  const cameras: RearCamera[] = [];
+  const createRearCamera = (onStatus: (message: string, error?: boolean) => void = vi.fn(), options?: ConstructorParameters<typeof RearCamera>[1]) => {
+    const camera = new RearCamera(onStatus, options);
+    cameras.push(camera);
+    return camera;
+  };
 
   beforeEach(() => {
     video = new VideoStub();
     getUserMedia = vi.fn();
-    vi.stubGlobal('document', { createElement: vi.fn(() => video) });
+    vi.stubGlobal('document', { createElement: vi.fn(() => video), visibilityState: 'visible' });
     vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
-    vi.stubGlobal('HTMLMediaElement', { HAVE_CURRENT_DATA: 4 });
+    vi.stubGlobal('addEventListener', vi.fn());
+    vi.stubGlobal('removeEventListener', vi.fn());
+    vi.stubGlobal('HTMLMediaElement', { HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3 });
   });
 
   afterEach(() => {
+    cameras.splice(0).forEach((camera) => camera.dispose());
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -87,7 +111,7 @@ describe('RearCamera leases', () => {
     const { stream, track } = createStream();
     getUserMedia.mockResolvedValue(stream);
     const statuses: string[] = [];
-    const camera = new RearCamera((message) => statuses.push(message));
+    const camera = createRearCamera((message) => statuses.push(message));
 
     const hands = await camera.acquire('hands');
     const background = await camera.acquire('camera-background');
@@ -113,7 +137,7 @@ describe('RearCamera leases', () => {
     const first = createStream();
     const second = createStream();
     getUserMedia.mockResolvedValueOnce(first.stream).mockResolvedValueOnce(second.stream);
-    const camera = new RearCamera(vi.fn());
+    const camera = createRearCamera(vi.fn());
 
     const oldLease = await camera.acquire('hands');
     camera.release('hands');
@@ -131,7 +155,7 @@ describe('RearCamera leases', () => {
     const { stream, track } = createStream();
     getUserMedia.mockResolvedValue(stream);
     const onStatus = vi.fn();
-    const camera = new RearCamera(onStatus);
+    const camera = createRearCamera(onStatus);
     const lease = await camera.acquire('environment');
     const pause = video.addEventListener.mock.calls.find(([event]) => event === 'pause')?.[1] as () => void;
 
@@ -149,7 +173,7 @@ describe('RearCamera leases', () => {
   it('keeps start and stop compatible without taking another owner stream', async () => {
     const { stream, track } = createStream();
     getUserMedia.mockResolvedValue(stream);
-    const camera = new RearCamera(vi.fn());
+    const camera = createRearCamera(vi.fn());
     const spatial = await camera.acquire('spatial-analysis');
 
     await Promise.all([camera.start(), camera.start()]);
@@ -166,7 +190,7 @@ describe('RearCamera leases', () => {
     const pending: Array<(stream: MediaStream) => void> = [];
     getUserMedia.mockImplementation(() => new Promise<MediaStream>((resolve) => pending.push(resolve)));
     const statuses: string[] = [];
-    const camera = new RearCamera((message) => statuses.push(message));
+    const camera = createRearCamera((message) => statuses.push(message));
     const stale = camera.start();
     const staleResult = expect(stale).rejects.toThrow('Camera request cancelled.');
 
@@ -187,27 +211,32 @@ describe('RearCamera leases', () => {
     camera.stop();
   });
 
-  it('reports an unexpected stream ending and invalidates its leases', async () => {
-    const { stream, track } = createStream();
-    getUserMedia.mockResolvedValue(stream);
+  it('reopens an unexpectedly ended stream while a lease is still active', async () => {
+    const first = createStream();
+    const second = createStream();
+    first.track.readyState = 'ended';
+    getUserMedia.mockResolvedValueOnce(first.stream).mockResolvedValueOnce(second.stream);
     const onStatus = vi.fn();
-    const camera = new RearCamera(onStatus);
+    const camera = createRearCamera(onStatus);
     const lease = await camera.acquire('hands');
-    const ended = track.addEventListener.mock.calls[0][1] as () => void;
+    const ended = first.track.addEventListener.mock.calls.find(([event]) => event === 'ended')?.[1] as () => void;
 
     ended();
-    expect(camera.active).toBe(false);
-    expect(video.srcObject).toBeNull();
-    expect(onStatus).toHaveBeenLastCalledWith('Camera stream ended.', true);
+    await vi.waitFor(() => expect(camera.health).toBe('live'));
+
+    expect(camera.active).toBe(true);
+    expect(first.track.stop).toHaveBeenCalledTimes(1);
+    expect(lease.stream).toBe(second.stream);
+    expect(video.srcObject).toBe(second.stream);
     lease.release();
-    expect(track.stop).toHaveBeenCalledTimes(1);
+    expect(second.track.stop).toHaveBeenCalledTimes(1);
   });
 
   it('rejects a front-camera fallback without reporting it as active', async () => {
     const { stream, track } = createStream('user');
     getUserMedia.mockResolvedValue(stream);
     const onStatus = vi.fn();
-    const camera = new RearCamera(onStatus);
+    const camera = createRearCamera(onStatus);
 
     await expect(camera.acquire('hands')).rejects.toThrow('Only the front camera was returned');
     expect(track.stop).toHaveBeenCalledTimes(1);
@@ -222,7 +251,7 @@ describe('RearCamera leases', () => {
     const { stream, track } = createStream(null);
     getUserMedia.mockResolvedValue(stream);
     const onStatus = vi.fn();
-    const camera = new RearCamera(onStatus);
+    const camera = createRearCamera(onStatus);
 
     const lease = await camera.acquire('environment');
 
@@ -233,7 +262,83 @@ describe('RearCamera leases', () => {
     expect(track.stop).toHaveBeenCalledTimes(1);
   });
 
-  it('requests the front camera explicitly for in-headset hand tracking', async () => {
+  it('marks a non-paused frozen stream unready and reopens it after playback recovery fails', async () => {
+    vi.useFakeTimers();
+    const first = createStream();
+    const second = createStream();
+    getUserMedia.mockResolvedValueOnce(first.stream).mockResolvedValueOnce(second.stream);
+    const camera = createRearCamera(vi.fn(), { stallTimeoutMs: 500, watchdogIntervalMs: 60_000 });
+    const lease = await camera.acquire('environment');
+
+    vi.advanceTimersByTime(600);
+    expect(camera.ready).toBe(false);
+    const playbackRecovery = camera.recover();
+    await vi.advanceTimersByTimeAsync(1200);
+    await playbackRecovery;
+    expect(video.play).toHaveBeenCalledTimes(2);
+    expect(camera.active).toBe(true);
+    expect(camera.ready).toBe(false);
+
+    vi.advanceTimersByTime(1300);
+    await expect(camera.recover()).resolves.toBe(true);
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(first.track.stop).toHaveBeenCalledTimes(1);
+    expect(lease.stream).toBe(second.stream);
+    expect(camera.ready).toBe(true);
+    lease.release();
+  });
+
+  it('reports a muted track as degraded before the watchdog attempts recovery', async () => {
+    const { stream, track } = createStream();
+    getUserMedia.mockResolvedValue(stream);
+    const onStatus = vi.fn();
+    const camera = createRearCamera(onStatus);
+    await camera.acquire('hands');
+    const muted = track.addEventListener.mock.calls.find(([event]) => event === 'mute')?.[1] as () => void;
+
+    muted();
+
+    expect(camera.health).toBe('degraded');
+    expect(onStatus).toHaveBeenCalledWith(expect.stringContaining('stopped sending images'), true);
+  });
+
+  it('times out a hanging permission request and stops a late camera result', async () => {
+    vi.useFakeTimers();
+    let resolveRequest: ((stream: MediaStream) => void) | undefined;
+    getUserMedia.mockImplementation(() => new Promise<MediaStream>((resolve) => { resolveRequest = resolve; }));
+    const camera = createRearCamera(vi.fn(), { startupTimeoutMs: 50 });
+    const result = expect(camera.start()).rejects.toThrow('request timed out');
+
+    await vi.advanceTimersByTimeAsync(60);
+    await result;
+    const late = createStream();
+    resolveRequest?.(late.stream);
+    await Promise.resolve();
+
+    expect(late.track.stop).toHaveBeenCalledTimes(1);
+    expect(camera.active).toBe(false);
+    expect(camera.health).toBe('failed');
+  });
+
+  it('recovers a stale stream when the page becomes visible again', async () => {
+    vi.useFakeTimers();
+    const { stream } = createStream();
+    getUserMedia.mockResolvedValue(stream);
+    const camera = createRearCamera(vi.fn(), { stallTimeoutMs: 500, watchdogIntervalMs: 60_000 });
+    const lease = await camera.acquire('environment');
+    const visibilityChange = vi.mocked(globalThis.addEventListener).mock.calls.find(([event]) => event === 'visibilitychange')?.[1] as () => void;
+
+    vi.advanceTimersByTime(600);
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    visibilityChange();
+    await vi.advanceTimersByTimeAsync(1_200);
+
+    expect(video.play).toHaveBeenCalledTimes(2);
+    expect(camera.ready).toBe(false);
+    lease.release();
+  });
+
+  it('requests the front camera explicitly outside VR', async () => {
     const { stream, track } = createStream('user');
     getUserMedia.mockResolvedValue(stream);
     const camera = new FrontCamera(vi.fn());
@@ -260,7 +365,7 @@ describe('RearCamera leases', () => {
   it('stops every lease when a single-camera device must switch sources', async () => {
     const { stream, track } = createStream();
     getUserMedia.mockResolvedValue(stream);
-    const camera = new RearCamera(vi.fn());
+    const camera = createRearCamera(vi.fn());
     await camera.acquire('environment');
     await camera.acquire('spatial');
 

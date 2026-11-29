@@ -92,7 +92,8 @@ beforeEach(() => {
     createObjectURL: vi.fn(() => `blob:photo-${records.size}-${Math.random()}`),
     revokeObjectURL: vi.fn(),
   });
-  vi.spyOn(storage, 'listFiles').mockImplementation(async () => [...records.values()]);
+  vi.spyOn(storage, 'listFileMetadata').mockImplementation(async () => [...records.values()]
+    .map(({ id, name, type, size, createdAt }) => ({ id, name, type, size, createdAt })));
   getFile = vi.spyOn(storage, 'getFile').mockImplementation(async (id: string) => records.get(id));
 });
 
@@ -131,8 +132,8 @@ describe('Photos spatial window state', () => {
     });
     await vi.waitFor(() => expect(snapshot(app).selectedId).toBe('two'));
     expect(snapshot(app).photoIds).toEqual(['two', 'one']);
-    expect(getFile).toHaveBeenCalledWith('missing');
-    expect(getFile).toHaveBeenCalledWith('video');
+    expect(getFile).not.toHaveBeenCalledWith('missing');
+    expect(getFile).not.toHaveBeenCalledWith('video');
     expect(snapshot(app).photoIds).not.toContain('missing');
     expect(snapshot(app).photoIds).not.toContain('video');
   });
@@ -150,7 +151,8 @@ describe('Photos spatial window state', () => {
       blob: 'blob-secret',
       objectUrl: 'blob:object-secret',
     })).not.toThrow();
-    await vi.waitFor(() => expect(getFile).toHaveBeenCalledTimes(64));
+    await vi.waitFor(() => expect(storage.listFileMetadata).toHaveBeenCalled());
+    expect(getFile).not.toHaveBeenCalled();
     const saved = snapshot(app);
     expect(saved.photoIds).toEqual([]);
     expect(saved.selectedId).toBeNull();

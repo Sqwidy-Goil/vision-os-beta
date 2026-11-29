@@ -48,7 +48,7 @@ function setup(settings: Partial<AppSettings> = {}, anchorManager?: AnchorManage
 }
 
 describe('WindowManager', () => {
-  it('migrates legacy Euler, table and pinned records while preserving persisted fields', () => {
+  it('migrates legacy geometry while dropping sensitive persisted app state', () => {
     const { manager, changes } = setup();
     const appState = { selectedFile: 'photo-1', nested: { count: 2 } };
     manager.restore([
@@ -97,7 +97,7 @@ describe('WindowManager', () => {
     expect(legacy.schemaVersion).toBe(2);
     expect(legacy.minimized).toBe(true);
     expect(legacy.z).toBe(42);
-    expect(legacy.appState).toEqual(appState);
+    expect(legacy.appState).toBeUndefined();
 
     const table = states.find((state) => state.id === 'legacy-table')!;
     expect(table.anchor).toBe('legacy-world');

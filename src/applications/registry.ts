@@ -8,12 +8,15 @@ import { createNotesApp } from './notes';
 import { createSpotifyApp } from './spotify';
 import { createCompanionApp } from './companion';
 import { createEchoApp, createMemoryApp, createReflexApp } from './games';
+import { createCalculatorApp, createClockApp } from './productivity';
 
 export const APPLICATIONS: ApplicationDefinition[] = [
   { id: 'browser', name: 'Internet', icon: '◉', color: '#75e7ff', description: 'Browse compatible sites in a spatial window.', create: createBrowserApp },
   { id: 'youtube', name: 'YouTube', icon: '▶', color: '#ff8f9d', description: 'Search and play YouTube in a spatial window.', create: createYouTubeApp },
   { id: 'photos', name: 'Photos', icon: '✦', color: '#b694ff', description: 'Private local photo library.', create: createPhotosApp },
   { id: 'notes', name: 'Notes', icon: '✎', color: '#ffd28a', description: 'Write and autosave private notes locally.', stereoSafe: true, create: createNotesApp },
+  { id: 'calculator', name: 'Calculator', icon: '＝', color: '#75e7ff', description: 'Private arithmetic with a safe expression parser.', stereoSafe: true, create: createCalculatorApp },
+  { id: 'clock', name: 'Clock', icon: '◷', color: '#78f0d0', description: 'Local time, stopwatch and countdown timer.', stereoSafe: true, create: createClockApp },
   { id: 'spotify', name: 'Spotify', icon: '♫', color: '#78f0a8', description: 'Control Spotify Connect from a spatial remote.', stereoSafe: true, create: createSpotifyApp },
   { id: 'memory', name: 'Memory', icon: '✦', color: '#b694ff', description: 'Match symbol pairs with hand-controlled cards.', stereoSafe: true, create: createMemoryApp },
   { id: 'echo', name: 'Echo', icon: '◉', color: '#78f0d0', description: 'Repeat an expanding light and sound sequence.', stereoSafe: true, create: createEchoApp },

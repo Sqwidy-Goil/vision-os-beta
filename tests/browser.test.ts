@@ -134,8 +134,33 @@ describe('spatial browser window state', () => {
     restored.render(harness.ctx, 1024, 548, 0);
     expect(restored.pointer?.(736, 35, { type: 'pointerup' } as PointerEvent)).toBe(true);
     expect(snapshot(restored).url).toBe('https://example.com/two');
+    restored.render(harness.ctx, 1024, 548, 0);
     expect(restored.pointer?.(790, 35, { type: 'pointerup' } as PointerEvent)).toBe(true);
     expect(snapshot(restored).url).toBe('https://example.com/three');
+  });
+
+  it('bounds live navigation history while keeping back and forward usable', async () => {
+    installDom();
+    const harness = browserContext();
+    let next = 0;
+    harness.requestUrl.mockImplementation(async () => `https://example.com/${next++}`);
+    const app = browserApp(harness.context, 'https://example.com/start');
+    for (let index = 0; index < 65; index += 1) {
+      app.openKeyboard?.();
+      await Promise.resolve();
+    }
+    const saved = snapshot(app);
+    expect(saved.history).toHaveLength(50);
+    expect(saved.historyIndex).toBe(49);
+    expect(saved.history[0]).toBe('https://example.com/15');
+    expect(saved.history.at(-1)).toBe('https://example.com/64');
+
+    app.render(harness.ctx, 1024, 548, 0);
+    expect(app.pointer?.(736, 35, { type: 'pointerup' } as PointerEvent)).toBe(true);
+    expect(snapshot(app).url).toBe('https://example.com/63');
+    app.render(harness.ctx, 1024, 548, 0);
+    expect(app.pointer?.(790, 35, { type: 'pointerup' } as PointerEvent)).toBe(true);
+    expect(snapshot(app).url).toBe('https://example.com/64');
   });
 
   it('excludes credentials and iframe data and bounds restored history and URLs', () => {

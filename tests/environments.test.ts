@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createEnvironmentsApp } from '../src/applications/system';
+import { createEnvironmentsApp, environmentCardMetrics, environmentHeaderLayout, environmentPageSize } from '../src/applications/system';
 import { DEFAULT_SETTINGS, type ApplicationContext, type ApplicationInstance } from '../src/types';
 
 const environmentMocks = vi.hoisted(() => ({
@@ -54,6 +54,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function galleryLayout(width: number, height: number) {
+  const pageSize = environmentPageSize(width, height);
+  const header = environmentHeaderLayout(width, Math.ceil(4 / pageSize));
+  const { cardWidth, cardHeight } = environmentCardMetrics(width, height, pageSize);
+  return {
+    nameY: header.contentTop + 32,
+    buttonY: header.contentTop + cardHeight - 30,
+    textWidth: cardWidth - 36,
+  };
+}
+
 describe('Gallery 360 environment', () => {
   it('offers an actionable gallery card that imports and activates a panorama', async () => {
     const file = new File(['panorama'], 'my-panorama.jpg', { type: 'image/jpeg' });
@@ -73,16 +84,18 @@ describe('Gallery 360 environment', () => {
       pickFiles,
       setEnvironment,
       notify,
+      isVrActive: () => false,
       getSettings: () => DEFAULT_SETTINGS,
     } as unknown as ApplicationContext;
     const app = createEnvironmentsApp(context);
     instances.push(app);
     const ctx = context.window.context;
+    const layout = galleryLayout(400, 400);
     app.render(ctx, 400, 400, 0);
-    expect(ctx.fillText).toHaveBeenCalledWith('Gallery 360', 34, 92, 332);
-    expect(vi.mocked(ctx.fillText).mock.calls.some(([text, x, y]) => text === 'Open gallery' && x === 200 && y === 131.33333333333331)).toBe(true);
+    expect(ctx.fillText).toHaveBeenCalledWith('Gallery 360', 34, layout.nameY, layout.textWidth);
+    expect(vi.mocked(ctx.fillText).mock.calls.some(([text, x, y]) => text === 'Open gallery' && x === 200 && y === layout.buttonY)).toBe(true);
 
-    expect(app.pointer?.(120, 131.33333333333331, {} as PointerEvent)).toBe(true);
+    expect(app.pointer?.(120, layout.buttonY, { type: 'pointerup' } as PointerEvent)).toBe(true);
     await vi.waitFor(() => expect(setEnvironment).toHaveBeenCalledWith('custom:panorama-1'));
     expect(pickFiles).toHaveBeenCalledWith('image/jpeg,image/png,image/webp', false);
     expect(environmentMocks.importPanorama).toHaveBeenCalledWith(file);
@@ -96,12 +109,14 @@ describe('Gallery 360 environment', () => {
       pickFiles: vi.fn(async () => []),
       setEnvironment,
       notify: vi.fn(),
+      isVrActive: () => false,
       getSettings: () => DEFAULT_SETTINGS,
     } as unknown as ApplicationContext;
     const app = createEnvironmentsApp(context);
     instances.push(app);
+    const layout = galleryLayout(400, 400);
     app.render(context.window.context, 400, 400, 0);
-    app.pointer?.(120, 131.33333333333331, {} as PointerEvent);
+    app.pointer?.(120, layout.buttonY, { type: 'pointerup' } as PointerEvent);
     await Promise.resolve();
     expect(setEnvironment).not.toHaveBeenCalled();
     expect(environmentMocks.importPanorama).not.toHaveBeenCalled();

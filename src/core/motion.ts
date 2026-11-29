@@ -20,6 +20,7 @@ export interface GyroSample {
 
 export interface MotionEnableOptions {
   gyro?: boolean;
+  landscapeOnly?: boolean;
   onGyro?: (sample: GyroSample) => void;
 }
 
@@ -46,6 +47,7 @@ export class MotionController {
   private lastGyroTimestamp: number | null = null;
   private gyroPermissionRequest: Promise<string | null> | null = null;
   private enableGeneration = 0;
+  private landscapeOnly = false;
   private onGyro: ((sample: GyroSample) => void) | undefined;
 
   enabled = false;
@@ -85,6 +87,8 @@ export class MotionController {
     const [orientationGranted, gyroIssue] = await Promise.all([orientationRequest, gyroRequest]);
     if (generation !== this.enableGeneration) return false;
     if (!orientationGranted) return false;
+    const landscapeOnly = options.landscapeOnly === true;
+    this.setLandscapeOnly(landscapeOnly);
     if (!this.enabled) {
       this.enabled = true;
       this.hasReading = false;
@@ -121,7 +125,17 @@ export class MotionController {
     this.screenListening = false;
     this.stopGyro();
     this.hasReading = false;
+    this.landscapeOnly = false;
     this.onStatus('Touch-look enabled.');
+  }
+
+  setLandscapeOnly(landscapeOnly: boolean): void {
+    const enteringLandscapeOnly = landscapeOnly && !this.landscapeOnly;
+    this.landscapeOnly = landscapeOnly;
+    if (enteringLandscapeOnly) {
+      this.hasReading = false;
+      this.calibration.identity();
+    }
   }
 
   private async requestOrientationPermission(): Promise<boolean> {
@@ -219,12 +233,14 @@ export class MotionController {
     const rate = event.rotationRate;
     const timestamp = event.timeStamp;
     if (!rate || !Number.isFinite(timestamp)) return;
+    const screenAngle = currentScreenAngle();
+    if (this.landscapeOnly && !this.isLandscapeAngle(screenAngle)) return;
     const x = MathUtils.degToRad(rate.beta ?? Number.NaN);
     const y = MathUtils.degToRad(rate.gamma ?? Number.NaN);
     const z = MathUtils.degToRad(rate.alpha ?? Number.NaN);
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
     if (this.lastGyroTimestamp !== null && timestamp <= this.lastGyroTimestamp) return;
-    this.applyScreenOrientation(currentScreenAngle());
+    this.applyScreenOrientation(screenAngle);
     this.gyroFrameQuaternion.copy(this.calibration).multiply(this.screenQuaternion).multiply(SCREEN_TRANSFORM);
     this.gyroVector.set(x, y, z).applyQuaternion(this.gyroFrameQuaternion);
     this.lastGyroTimestamp = timestamp;
@@ -237,8 +253,17 @@ export class MotionController {
   };
 
   private handleScreenChange = (): void => {
-    this.applyScreenOrientation(currentScreenAngle());
+    const angle = currentScreenAngle();
+    if (this.landscapeOnly && !this.isLandscapeAngle(angle)) {
+      this.hasReading = false;
+      return;
+    }
+    this.applyScreenOrientation(angle);
   };
+
+  private isLandscapeAngle(angle: number): boolean {
+    return Math.abs(angle - 90) < 0.01 || Math.abs(angle - 270) < 0.01;
+  }
 
   private applyScreenOrientation(angle: number): void {
     const next = this.nextScreenQuaternion.setFromAxisAngle(SCREEN_AXIS, -MathUtils.degToRad(angle));
@@ -253,12 +278,14 @@ export class MotionController {
 
   private handleOrientation = (event: DeviceOrientationEvent): void => {
     if (event.alpha == null && event.beta == null && event.gamma == null) return;
+    const screenAngle = currentScreenAngle();
+    if (this.landscapeOnly && !this.isLandscapeAngle(screenAngle)) return;
     const alpha = MathUtils.degToRad(event.alpha ?? 0);
     const beta = MathUtils.degToRad(event.beta ?? 0);
     const gamma = MathUtils.degToRad(event.gamma ?? 0);
     this.euler.set(beta, alpha, -gamma, 'YXZ');
     this.baseDeviceQuaternion.setFromEuler(this.euler).multiply(SCREEN_TRANSFORM);
-    this.applyScreenOrientation(currentScreenAngle());
+    this.applyScreenOrientation(screenAngle);
     if (!this.hasReading) {
       this.calibration.copy(this.deviceQuaternion).invert();
       this.hasReading = true;

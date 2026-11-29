@@ -1,9 +1,10 @@
 import './styles.css';
 import { APPLICATIONS, getApplication } from './applications/registry';
-import { ai, type ChatMessage } from './core/ai';
+import { ai, appendBoundedChatMessage, type ChatMessage } from './core/ai';
 import { FrontCamera, RearCamera } from './core/camera';
+import { CameraCoordinator } from './core/cameraCoordinator';
 import { deviceStatusText, inspectDevices, requestBluetoothDevice } from './core/deviceCapabilities';
-import { getPanoramaUrl, initializePanoramaLibrary } from './core/environments';
+import { ensurePanoramaUrl, getPanoramaUrl, initializePanoramaLibrary, releasePanoramaUrls } from './core/environments';
 import { MotionController } from './core/motion';
 import { loadSettings, loadWindowRecords, saveSettings, saveWindowRecords, sanitizeSettings } from './core/settings';
 import { storage } from './core/storage';
@@ -14,7 +15,7 @@ import { UniversalKeyboardManager } from './input/keyboardManager';
 import { SpatialScene } from './spatial/scene';
 import { ArmTracker } from './tracking/armTracking';
 import { HandTracker } from './tracking/handTracking';
-import type { AppSettings, EnvironmentId, StoredFile, TextRequestOptions, WindowState } from './types';
+import type { AppSettings, EnvironmentId, StoredFileMetadata, TextRequestOptions, WindowState } from './types';
 import type { SpatialCapabilities } from './spatial/intelligence/types';
 
 function element<T extends HTMLElement>(id: string): T {
@@ -41,6 +42,7 @@ uiSound.configure(settings);
 applyInterfacePalette(settings.palette);
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let vrActive = false;
+let vrEntering = false;
 let vrGeneration = 0;
 let handsActive = false;
 let handsBusy = false;
@@ -49,6 +51,7 @@ let handRequestGeneration = 0;
 let handCameraOwner: string | null = null;
 let handSource: 'rear' | 'front' = 'rear';
 let vrAutoHands = false;
+let vrHandsWereActive = false;
 let vrEnvironmentBeforeEntry: EnvironmentId | null = null;
 let vrForcedCamera = false;
 let vrMotionWasEnabled = false;
@@ -170,6 +173,7 @@ function refreshDeviceStatus(): void {
   const button = element<HTMLButtonElement>('device-button');
   button.disabled = deviceBusy;
   button.classList.toggle('active', connected);
+  button.setAttribute('aria-pressed', String(connected));
   button.setAttribute('aria-label', connected ? `Authorize Bluetooth devices; ${status.gamepads.length} game controller connected` : 'Authorize Bluetooth devices');
   button.title = connected ? status.gamepads.map((gamepad) => `${gamepad.id} (${gamepad.mapping})`).join(', ') : 'Bluetooth devices and game controllers';
   element('device-status-text').textContent = `${deviceStatusText(status)}${selectedBluetoothName ? ` • Selected: ${selectedBluetoothName}` : ''}`;
@@ -205,7 +209,7 @@ function visibleDomControls(): HTMLElement[] {
   const selector = 'button, input:not([type="hidden"]), textarea, select, a[href], [tabindex]:not([tabindex="-1"])';
   const scope = modalBackdrop.classList.contains('open') ? modalBackdrop : document;
   return [...scope.querySelectorAll<HTMLElement>(selector)].filter((control) => {
-    if (control.matches(':disabled') || control.getAttribute('aria-hidden') === 'true') return false;
+    if (control.matches(':disabled') || control.getAttribute('aria-hidden') === 'true' || control.closest('[inert], [aria-hidden="true"]')) return false;
     const style = getComputedStyle(control);
     const bounds = control.getBoundingClientRect();
     return style.display !== 'none' && style.visibility !== 'hidden' && bounds.width > 0 && bounds.height > 0
@@ -333,14 +337,13 @@ function handleGamepadCommand(command: GamepadCommand): void {
 }
 
 function currentHandCamera(): RearCamera | FrontCamera {
-  return handSource === 'front' ? frontCamera : rearCamera;
+  return cameraCoordinator.getCamera(handCameraOwner) as RearCamera | FrontCamera;
 }
 
 function releaseHandCamera(): void {
   const owner = handCameraOwner;
   handCameraOwner = null;
-  if (owner && handSource === 'front') frontCamera.release(owner);
-  if (owner && handSource === 'rear') rearCamera.release(owner);
+  if (owner) cameraCoordinator.release(owner);
   handSource = 'rear';
 }
 
@@ -380,40 +383,11 @@ function disableHandControls(): void {
 
 async function acquireHandCamera(preferFront: boolean, owner: string, current: () => boolean): Promise<boolean> {
   releaseHandCamera();
-  if (!preferFront) {
-    const lease = await rearCamera.acquire(owner);
-    if (!current()) {
-      lease.release();
-      return false;
-    }
-    handCameraOwner = owner;
-    handSource = 'rear';
-    return true;
-  }
-  try {
-    const lease = await frontCamera.acquire(owner);
-    if (!current()) {
-      lease.release();
-      return false;
-    }
-    handCameraOwner = owner;
-    handSource = 'front';
-    return true;
-  } catch {
-    if (!current()) return false;
-    try {
-      const lease = await rearCamera.acquire(owner);
-      if (!current()) {
-        lease.release();
-        return false;
-      }
-      handCameraOwner = owner;
-      handSource = 'rear';
-      return true;
-    } catch {
-      throw new Error('Neither the front nor the rear camera could start hand tracking.');
-    }
-  }
+  const source = await cameraCoordinator.acquire(owner, preferFront && !vrActive);
+  if (!current() || !source) return false;
+  handCameraOwner = owner;
+  handSource = source === 'user' ? 'front' : 'rear';
+  return true;
 }
 
 async function enableHandControls(vrEntryGeneration = vrGeneration): Promise<boolean> {
@@ -472,7 +446,12 @@ function updateConnectionStatus(): void {
 }
 
 function updateMotionStatus(message: string, error = false): void {
-  setStatus('motion-status', error ? 'Motion issue' : motion.enabled ? 'Motion on' : 'Touch look', error);
+  const tracking = motion.enabled && motion.hasData;
+  setStatus('motion-status', error ? 'Motion issue' : tracking ? 'Head tracking' : motion.enabled ? 'Motion waiting' : 'Touch look', error);
+  const button = element<HTMLButtonElement>('motion-button');
+  button.setAttribute('aria-pressed', String(motion.enabled));
+  button.setAttribute('aria-label', motion.enabled ? 'Disable motion controls' : 'Enable motion controls');
+  button.title = motion.enabled ? 'Disable motion controls' : 'Motion controls';
   if (error || /active|calibrated|enabled/i.test(message)) notify(message);
 }
 
@@ -481,7 +460,12 @@ function updateCameraStatus(message: string, error = false): void {
     ? rearCamera.facingMode === 'unknown' ? 'Camera • facing unknown' : 'Rear camera'
     : 'Camera off';
   setStatus('camera-status', error ? 'Camera issue' : cameraLabel, error);
+  const button = element<HTMLButtonElement>('camera-button');
+  button.setAttribute('aria-pressed', String(rearCamera.active));
+  button.setAttribute('aria-label', rearCamera.active ? 'Disable rear camera' : 'Enable rear camera');
+  button.title = rearCamera.active ? 'Disable rear camera' : 'Rear camera';
   if (!rearCamera.active) {
+    if (rearCamera.health === 'failed') cameraCoordinator.releaseAll();
     environmentCameraOwner = null;
     spatialCameraOwner = null;
     manualCameraOwned = false;
@@ -496,6 +480,7 @@ const frontCamera = new FrontCamera((message, error = false) => {
   notify(message);
   if (error && handCameraOwner && handSource === 'front') disableHandControls();
 });
+const cameraCoordinator = new CameraCoordinator(rearCamera, frontCamera);
 const handTracker = new HandTracker((message, error = false) => {
   notify(message);
   if (error) disableHandControls();
@@ -504,39 +489,74 @@ const armTracker = new ArmTracker((message, error = false) => {
   if (error) notify(message);
 });
 
+function setPanelOpen(panel: HTMLElement, open: boolean): void {
+  panel.classList.toggle('open', open);
+  panel.inert = !open;
+  panel.setAttribute('aria-hidden', String(!open));
+}
+
+function focusPanelControl(panel: HTMLElement, selector: string): void {
+  requestAnimationFrame(() => panel.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true }));
+}
+
+function restorePanelFocus(panel: HTMLElement, fallback: HTMLElement): void {
+  if (panel.contains(document.activeElement)) fallback.focus({ preventScroll: true });
+}
+
 function toggleLauncher(force?: boolean): void {
   const open = force ?? !launcher.classList.contains('open');
   if (open === launcher.classList.contains('open')) return;
-  launcher.classList.toggle('open', open);
+  setPanelOpen(launcher, open);
   uiSound.play(open ? 'open' : 'close');
-  element('launcher-button').classList.toggle('active', open);
+  const button = element<HTMLButtonElement>('launcher-button');
+  button.classList.toggle('active', open);
+  button.setAttribute('aria-expanded', String(open));
+  button.setAttribute('aria-label', open ? 'Close launcher' : 'Open launcher');
   if (open) {
-    settingsPanel.classList.remove('open');
+    toggleSettings(false);
     closeKeyboard();
     closeUtility();
+    focusPanelControl(launcher, '.launcher-app');
+  } else {
+    restorePanelFocus(launcher, button);
   }
 }
 
 function toggleSettings(force?: boolean): void {
   const open = force ?? !settingsPanel.classList.contains('open');
   if (open === settingsPanel.classList.contains('open')) return;
-  settingsPanel.classList.toggle('open', open);
+  setPanelOpen(settingsPanel, open);
   uiSound.play(open ? 'open' : 'close');
+  const button = element<HTMLButtonElement>('settings-button');
+  button.setAttribute('aria-expanded', String(open));
+  button.setAttribute('aria-label', open ? 'Close settings' : 'Open settings');
   if (open) {
     toggleLauncher(false);
     closeKeyboard();
     closeUtility();
+    focusPanelControl(settingsPanel, '#settings-close');
+  } else {
+    restorePanelFocus(settingsPanel, button);
   }
 }
 
 function closeUtility(): void {
   const wasOpen = utilityMode !== null;
+  const previousMode = utilityMode;
   if (utilityMode === 'ai') aiAbort?.abort();
-  utilityPanel.classList.remove('open');
+  setPanelOpen(utilityPanel, false);
   utilityMode = null;
   utilityRender = null;
   if (wasOpen) uiSound.play('close');
-  for (const id of ['library-button', 'ai-button']) element(id).classList.remove('active');
+  for (const id of ['library-button', 'ai-button']) {
+    const button = element<HTMLButtonElement>(id);
+    button.classList.remove('active');
+    button.setAttribute('aria-expanded', 'false');
+  }
+  if (wasOpen && previousMode) {
+    const active = document.activeElement;
+    if (active && utilityPanel.contains(active)) element<HTMLButtonElement>(`${previousMode}-button`).focus({ preventScroll: true });
+  }
 }
 
 function closeKeyboard(): void {
@@ -568,13 +588,15 @@ function openUtility(mode: 'library' | 'ai'): void {
   toggleSettings(false);
   closeUtility();
   utilityMode = mode;
-  utilityPanel.classList.add('open');
+  setPanelOpen(utilityPanel, true);
+  for (const id of ['library-button', 'ai-button']) element<HTMLButtonElement>(id).setAttribute('aria-expanded', String(id === `${mode}-button`));
   element(`${mode}-button`).classList.add('active');
   element('utility-title').textContent = mode === 'library' ? 'Shared library' : 'AI assistant';
   element('utility-eyebrow').textContent = mode === 'library' ? 'LOCAL MEDIA' : 'OPENAI • OPTIONAL';
   uiSound.play('open');
   if (mode === 'library') renderLibrary();
   else renderAiPanel();
+  focusPanelControl(utilityPanel, '#utility-content button');
 }
 
 function formatFileSize(bytes: number): string {
@@ -582,13 +604,16 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function openSharedFile(appId: 'photos' | 'video', file: StoredFile): void {
-  let window = [...scene.windows.values()].find((candidate) => candidate.state.appId === appId);
-  if (!window) window = scene.openApp(appId) ?? undefined;
-  if (!window) return;
-  scene.focusWindow(window.state.id);
-  window.openFile(file);
-  closeUtility();
+function openSharedFile(appId: 'photos' | 'video', metadata: StoredFileMetadata): void {
+  void storage.getFile(metadata.id).then((file) => {
+    if (!file) return;
+    let window = [...scene.windows.values()].find((candidate) => candidate.state.appId === appId);
+    if (!window) window = scene.openApp(appId) ?? undefined;
+    if (!window) return;
+    scene.focusWindow(window.state.id);
+    window.openFile(file);
+    closeUtility();
+  }).catch((error: unknown) => notify(error instanceof Error ? error.message : 'Could not open local media.'));
 }
 
 function renderLibrary(): void {
@@ -616,7 +641,7 @@ function renderLibrary(): void {
     refreshButton.disabled = true;
     list.textContent = 'Loading local media…';
     try {
-      const files = (await storage.listFiles()).filter((file) => file.type.startsWith('image/') || file.type.startsWith('video/'));
+      const files = (await storage.listFileMetadata()).filter((file) => file.type.startsWith('image/') || file.type.startsWith('video/'));
       if (utilityMode !== 'library') return;
       list.replaceChildren();
       if (!files.length) {
@@ -789,7 +814,7 @@ function renderAiPanel(): void {
       keyInput.focus();
       return;
     }
-    aiHistory.push({ role: 'user', content: prompt });
+    const userMessage = appendBoundedChatMessage(aiHistory, { role: 'user', content: prompt });
     promptInput.value = '';
     const controller = new AbortController();
     aiAbort = controller;
@@ -798,11 +823,12 @@ function renderAiPanel(): void {
     response.textContent = 'Thinking…';
     void ai.send([{ role: 'system', content: 'You are a concise assistant inside a spatial computing interface. Be practical and honest about device limitations.' }, ...aiHistory], { model: modelInput.value, signal: controller.signal }).then((answer) => {
       if (aiAbort !== controller) return;
-      aiHistory.push({ role: 'assistant', content: answer });
+      appendBoundedChatMessage(aiHistory, { role: 'assistant', content: answer });
       response.textContent = answer;
     }).catch((error: unknown) => {
       if (aiAbort !== controller) return;
-      aiHistory.pop();
+      const index = aiHistory.indexOf(userMessage);
+      if (index >= 0) aiHistory.splice(index, 1);
       response.textContent = error instanceof Error ? error.message : 'The AI request failed.';
     }).finally(() => {
       if (aiAbort !== controller) return;
@@ -847,7 +873,7 @@ async function setSpatialMode(mode: AppSettings['spatialMode'], requestSensors =
     if (mode === 'off') {
       if (!vrActive && motion.enabled) await motion.enable({ gyro: false });
     } else if (requestSensors) {
-      await motion.enable({ gyro: true, onGyro: (sample) => {
+      await motion.enable({ gyro: true, landscapeOnly: vrActive, onGyro: (sample) => {
         if (generation !== spatialModeGeneration) return;
         const orientation = motion.getTarget() ?? scene.camera.quaternion;
         scene.ingestMotion({
@@ -942,22 +968,66 @@ function syncSettingsControls(): void {
   document.documentElement.style.setProperty('--glass-blur', `${settings.glassBlur}px`);
 }
 
+let modalReturnFocus: HTMLElement | null = null;
+const modalInertState = new Map<HTMLElement, boolean>();
+
+function modalFocusableElements(): HTMLElement[] {
+  return [...modalBackdrop.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])')]
+    .filter((control) => control.getClientRects().length > 0 && !control.closest('[inert], [aria-hidden="true"]'));
+}
+
+function openModal(focusTarget?: HTMLElement | null): void {
+  if (!modalBackdrop.classList.contains('open')) {
+    modalReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const app = element('app');
+    for (const child of app.children) {
+      if (!(child instanceof HTMLElement) || child === modalBackdrop || child.id === 'boot') continue;
+      modalInertState.set(child, child.inert);
+      child.inert = true;
+    }
+  }
+  modalBackdrop.inert = false;
+  modalBackdrop.setAttribute('aria-hidden', 'false');
+  modalBackdrop.classList.add('open');
+  requestAnimationFrame(() => (focusTarget ?? modalFocusableElements()[0])?.focus({ preventScroll: true }));
+}
+
 function closeModal(value: string | boolean | null = null): void {
   const wasOpen = modalBackdrop.classList.contains('open');
   modalBackdrop.classList.remove('open');
+  modalBackdrop.inert = true;
+  modalBackdrop.setAttribute('aria-hidden', 'true');
+  for (const [element, inert] of modalInertState) element.inert = inert;
+  modalInertState.clear();
   if (wasOpen) uiSound.play(value === null ? 'back' : 'close');
   const resolver = modalResolver;
   modalResolver = null;
   resolver?.(value);
+  const returnFocus = modalReturnFocus;
+  modalReturnFocus = null;
+  if (wasOpen && returnFocus?.isConnected && !returnFocus.closest('[inert]')) returnFocus.focus({ preventScroll: true });
 }
 
+modalBackdrop.addEventListener('keydown', (event) => {
+  if (event.key !== 'Tab') return;
+  const controls = modalFocusableElements();
+  if (!controls.length) return;
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  const active = document.activeElement;
+  if (event.shiftKey && (active === first || !modalBackdrop.contains(active))) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && (active === last || !modalBackdrop.contains(active))) {
+    event.preventDefault();
+    first.focus();
+  }
+});
+
 function requestText(options: TextRequestOptions): Promise<string | null> {
-  if (options.mode === undefined || options.mode === 'text') return universalKeyboard.open(options);
+  if (vrActive) return universalKeyboard.open(options);
   closeModal();
   modalTitle.textContent = options.title;
-  const description = document.createElement('p');
-  description.textContent = options.value || options.placeholder || '';
-  description.style.whiteSpace = 'pre-line';
   const actions = document.createElement('div');
   actions.className = 'modal-actions';
   const cancel = document.createElement('button');
@@ -969,13 +1039,46 @@ function requestText(options: TextRequestOptions): Promise<string | null> {
   submit.className = 'primary-button';
   submit.textContent = options.submitLabel;
   actions.append(cancel, submit);
-  modalContent.replaceChildren(description, actions);
+  if (options.mode === 'information' || options.mode === 'confirm') {
+    const description = document.createElement('p');
+    description.textContent = options.value || options.placeholder || '';
+    description.style.whiteSpace = 'pre-line';
+    modalContent.replaceChildren(description, actions);
+    uiSound.play('open');
+    openModal(submit);
+    return new Promise<string | null>((resolve) => {
+      modalResolver = (value) => resolve(typeof value === 'string' || value === null ? value : null);
+      cancel.onclick = () => closeModal(null);
+      submit.onclick = () => closeModal(options.value);
+    });
+  }
+  const label = document.createElement('label');
+  label.className = 'sr-only';
+  label.htmlFor = 'modal-text-field';
+  label.textContent = options.title;
+  const field: HTMLInputElement | HTMLTextAreaElement = options.multiline ? document.createElement('textarea') : document.createElement('input');
+  field.id = 'modal-text-field';
+  field.value = options.value;
+  field.placeholder = options.placeholder ?? '';
+  if (field instanceof HTMLInputElement) {
+    field.type = options.secret ? 'password' : 'text';
+    field.autocomplete = 'off';
+  }
+  field.spellcheck = !options.secret;
+  field.addEventListener('keydown', (event) => {
+    const keyboardEvent = event as KeyboardEvent;
+    if (keyboardEvent.key === 'Enter' && !(keyboardEvent.shiftKey && field instanceof HTMLTextAreaElement)) {
+      event.preventDefault();
+      submit.click();
+    }
+  });
+  modalContent.replaceChildren(label, field, actions);
   uiSound.play('open');
-  modalBackdrop.classList.add('open');
+  openModal(field);
   return new Promise<string | null>((resolve) => {
     modalResolver = (value) => resolve(typeof value === 'string' || value === null ? value : null);
     cancel.onclick = () => closeModal(null);
-    submit.onclick = () => closeModal(options.value);
+    submit.onclick = () => closeModal(field.value);
   });
 }
 
@@ -1001,7 +1104,7 @@ function confirmAction(message: string): Promise<boolean> {
   actions.append(cancel, confirm);
   modalContent.replaceChildren(description, actions);
   uiSound.play('open');
-  modalBackdrop.classList.add('open');
+  openModal(confirm);
   return new Promise<boolean>((resolve) => {
     modalResolver = (value) => resolve(value === true);
     cancel.onclick = () => closeModal(false);
@@ -1034,7 +1137,7 @@ function showInstallGuide(): void {
   close.textContent = 'Got it';
   modalContent.replaceChildren(intro, list, note, close);
   uiSound.play('open');
-  modalBackdrop.classList.add('open');
+  openModal(close);
   close.onclick = () => closeModal();
 }
 
@@ -1099,7 +1202,7 @@ function showControlsGuide(): void {
   content.append(close);
   modalContent.replaceChildren(content);
   uiSound.play('open');
-  modalBackdrop.classList.add('open');
+  openModal(close);
 }
 
 function pickFiles(accept: string, multiple: boolean): Promise<File[]> {
@@ -1133,7 +1236,10 @@ function syncPinButton(windows: WindowState[]): void {
 
 function onWindowsChanged(windows: WindowState[]): void {
   if (!saveWindowRecords(windows)) notify('Window layout is active for this session but could not be persisted.');
-  emptyState.classList.toggle('hidden', windows.length > 0);
+  const empty = windows.length === 0;
+  emptyState.classList.toggle('hidden', !empty);
+  emptyState.inert = !empty;
+  emptyState.setAttribute('aria-hidden', String(!empty));
   syncPinButton(windows);
 }
 
@@ -1180,6 +1286,8 @@ const scene: SpatialScene = new SpatialScene(canvas, element('dom-layer'), motio
   toggleWindowPin: (id) => { scene.toggleWindowPin(id); },
   pinFocusedWindow: () => scene.toggleFocusedWindowPin(),
   getPanoramaUrl,
+  ensurePanoramaUrl,
+  releasePanoramaUrls,
 });
 
 for (const application of APPLICATIONS.filter((candidate) => !candidate.spatialOnly)) {
@@ -1213,7 +1321,7 @@ type LockableScreenOrientation = ScreenOrientation & {
 };
 
 async function requestVrLandscape(generation: number): Promise<void> {
-  const current = (): boolean => vrActive && generation === vrGeneration;
+  const current = (): boolean => generation === vrGeneration && (vrEntering || vrActive);
   try {
     if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
       await document.documentElement.requestFullscreen();
@@ -1248,90 +1356,179 @@ function releaseVrLandscape(): void {
   vrFullscreenEntered = false;
 }
 
+async function waitForOrientationReading(timeoutMs = 3_500): Promise<boolean> {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
+    if (motion.hasData) return true;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return motion.hasData;
+}
+
+function syncVrButton(): void {
+  const button = element<HTMLButtonElement>('vr-button');
+  const label = button.querySelector('span');
+  button.disabled = vrEntering;
+  if (label) label.textContent = vrEntering ? 'Preparing VR…' : vrActive ? 'Exit VR' : 'Enter VR';
+  button.setAttribute('aria-label', vrEntering ? 'Preparing VR' : vrActive ? 'Exit VR' : 'Enter VR');
+  button.setAttribute('aria-pressed', String(vrActive));
+}
+
+function applyVrPresentation(active: boolean): void {
+  document.body.classList.toggle('vr-mode', active);
+  scene.setVrActive(active);
+  syncVrButton();
+  if (!active) return;
+  toggleLauncher(false);
+  toggleSettings(false);
+  closeKeyboard();
+  closeUtility();
+  if (modalBackdrop.classList.contains('open')) closeModal();
+}
+
+function restoreVrResources(): void {
+  const restoreHands = vrHandsWereActive;
+  vrHandsStarting = false;
+  cameraCoordinator.exitVr();
+  releaseVrLandscape();
+  spatialModeGeneration += 1;
+  if (spatialCameraOwner) {
+    rearCamera.release(spatialCameraOwner);
+    spatialCameraOwner = null;
+  }
+  if (vrForcedCamera && vrEnvironmentBeforeEntry && settings.environment === 'camera') {
+    updateSettings({ environment: vrEnvironmentBeforeEntry });
+  }
+  if (vrAutoHands) {
+    vrAutoHands = false;
+    disableHandControls();
+  } else if (restoreHands) {
+    disableHandControls();
+    void enableHandControls();
+  }
+  vrHandsWereActive = false;
+  if (!vrMotionWasEnabled) motion.disable();
+  else {
+    motion.setLandscapeOnly(false);
+    if (!vrMotionWasGyro && motion.gyroEnabled) void motion.enable({ gyro: false });
+  }
+  vrMotionWasEnabled = false;
+  vrMotionWasGyro = false;
+  vrForcedCamera = false;
+  vrEnvironmentBeforeEntry = null;
+  scene.resize();
+}
+
+function failVrEntry(message: string): void {
+  if (!vrEntering) return;
+  vrGeneration += 1;
+  vrEntering = false;
+  restoreVrResources();
+  syncVrButton();
+  notify(message);
+}
+
 async function activateVr(generation: number): Promise<void> {
-  const current = (): boolean => vrActive && generation === vrGeneration;
+  const current = (): boolean => vrEntering && generation === vrGeneration;
   vrMotionWasEnabled = motion.enabled;
   vrMotionWasGyro = motion.gyroEnabled;
-  const motionRequest = motion.enable({ gyro: true });
+  const motionRequest = motion.enable({ gyro: true, landscapeOnly: true }).catch(() => false);
   const handsWereActive = handsActive || handTracker.active;
-  vrAutoHands = true;
+  vrHandsWereActive = handsWereActive;
+  vrAutoHands = !handsWereActive;
   vrEnvironmentBeforeEntry = settings.environment;
   vrForcedCamera = settings.environment !== 'camera';
   if (vrForcedCamera) updateSettings({ environment: 'camera' });
   void requestVrLandscape(generation).finally(() => {
-    if (current()) scene.resize();
+    if (generation === vrGeneration && (vrEntering || vrActive)) scene.resize();
   });
+  const cameraReady = await cameraCoordinator.enterVr();
+  if (!current()) return;
+  if (!cameraReady) {
+    failVrEntry('VR could not keep a live rear-camera passthrough. Check camera permission and close other apps using the camera.');
+    return;
+  }
   try {
-    const cameraReady = await requestEnvironmentCamera();
+    const environmentReady = await requestEnvironmentCamera();
     if (!current()) return;
-    if (!cameraReady) notify('Rear-camera passthrough is unavailable. Check camera permission; hand tracking can still use the front camera.');
+    if (!environmentReady) throw new Error('Rear-camera passthrough did not become ready.');
   } catch {
     if (!current()) return;
-    notify('Rear-camera passthrough is unavailable. Check camera permission; hand tracking can still use the front camera.');
+    failVrEntry('Rear-camera passthrough is unavailable. VR was not entered.');
+    return;
+  }
+  const motionEnabled = await motionRequest;
+  if (!current()) return;
+  if (!motionEnabled || !motion.enabled) {
+    failVrEntry('VR needs orientation access. Allow motion and orientation permissions, then try again.');
+    return;
+  }
+  if (!await waitForOrientationReading()) {
+    failVrEntry('VR is waiting for landscape orientation data. Keep the phone horizontal and make sure motion access is allowed.');
+    return;
   }
   if (!current()) return;
-  if (handsWereActive) disableHandControls();
+  motion.calibrate();
+  if (!rearCamera.ready) {
+    failVrEntry('The rear-camera image stalled before VR started. Close other camera apps and try again.');
+    return;
+  }
+  if (handsWereActive) {
+    handSource = cameraCoordinator.getSource(handCameraOwner) === 'user' ? 'front' : 'rear';
+    syncHandControls(true);
+  }
   scene.resize();
-  try {
-    await motionRequest;
-  } catch {
-    if (!current()) return;
+  if (!handsWereActive) {
+    vrHandsStarting = true;
+    try {
+      const enabled = await enableHandControls(generation);
+      if (!current()) return;
+      if (!enabled) vrAutoHands = false;
+    } finally {
+      if (generation === vrGeneration || !vrActive) vrHandsStarting = false;
+    }
   }
   if (!current()) return;
-  await setSpatialMode(settings.spatialMode, true);
-  if (!current()) return;
-  vrHandsStarting = true;
-  try {
-    const enabled = await enableHandControls(generation);
-    if (!current()) return;
-    if (!enabled) vrAutoHands = false;
-  } finally {
-    if (generation === vrGeneration || !vrActive) vrHandsStarting = false;
-  }
-  if (current()) notify(`VR ready. ${handSource === 'front' ? 'Raise one hand to the front camera' : 'Hold one or two hands in front of the rear camera'}, point at a control, then pinch or hold to select.`);
+  vrEntering = false;
+  vrActive = true;
+  applyVrPresentation(true);
+  notify('VR ready. Landscape head tracking is active. Hold one or two hands in front of the rear camera, point, then pinch or hold to select.');
+  void setSpatialMode(settings.spatialMode, true);
 }
 
 function setVrActive(active: boolean): void {
-  if (vrActive === active) return;
-  const generation = ++vrGeneration;
-  vrActive = active;
-  uiSound.play(active ? 'open' : 'close');
-  document.body.classList.toggle('vr-mode', active);
-  scene.setVrActive(active);
-  const button = element('vr-button');
-  const label = button.querySelector('span');
-  if (label) label.textContent = active ? 'Exit VR' : 'Enter VR';
   if (active) {
-    toggleLauncher(false);
-    toggleSettings(false);
-    closeKeyboard();
-    closeUtility();
-    if (modalBackdrop.classList.contains('open')) closeModal();
-    void activateVr(generation);
-  } else {
-    vrHandsStarting = false;
-    releaseVrLandscape();
-    spatialModeGeneration += 1;
-    if (spatialCameraOwner) {
-      rearCamera.release(spatialCameraOwner);
-      spatialCameraOwner = null;
+    if (vrActive || vrEntering) return;
+    if (globalThis.innerWidth <= globalThis.innerHeight) {
+      notify('VR requires landscape. Rotate the phone horizontally, then tap Enter VR.');
+      return;
     }
-    if (vrForcedCamera && vrEnvironmentBeforeEntry && settings.environment === 'camera') {
-      updateSettings({ environment: vrEnvironmentBeforeEntry });
-    }
-    if (vrAutoHands) {
-      vrAutoHands = false;
-      disableHandControls();
-    }
-    if (!vrMotionWasEnabled) motion.disable();
-    else if (!vrMotionWasGyro && motion.gyroEnabled) void motion.enable({ gyro: false });
-    vrMotionWasEnabled = false;
-    vrMotionWasGyro = false;
-    vrForcedCamera = false;
-    vrEnvironmentBeforeEntry = null;
-    scene.resize();
-    notify('VR mode exited.');
+    const generation = ++vrGeneration;
+    vrEntering = true;
+    uiSound.play('open');
+    syncVrButton();
+    notify('Preparing VR: camera, landscape head tracking, and hand controls…');
+    void activateVr(generation).catch((error: unknown) => {
+      if (generation !== vrGeneration || !vrEntering) return;
+      failVrEntry(error instanceof Error ? `VR could not start: ${error.message}` : 'VR could not start.');
+    });
+    return;
   }
+  if (vrEntering) {
+    vrGeneration += 1;
+    vrEntering = false;
+    restoreVrResources();
+    syncVrButton();
+    notify('VR preparation cancelled.');
+    return;
+  }
+  if (!vrActive) return;
+  vrGeneration += 1;
+  vrActive = false;
+  uiSound.play('close');
+  applyVrPresentation(false);
+  restoreVrResources();
+  notify('VR mode exited.');
 }
 
 element('launcher-button').onclick = () => toggleLauncher();
@@ -1347,7 +1544,9 @@ function openOrFocusApp(appId: string): void {
 element('windows-button').onclick = () => openOrFocusApp('windows');
 element('environment-button').onclick = () => openOrFocusApp('environments');
 element('scan-button').onclick = () => openOrFocusApp('scanner');
-element('vr-button').onclick = () => setVrActive(!vrActive);
+element('vr-button').onclick = () => {
+  if (!vrEntering) setVrActive(!vrActive);
+};
 element('vr-exit').onclick = () => setVrActive(false);
 element('hands-button').onclick = () => { void toggleHandControls(); };
 element('device-button').onclick = () => { void requestDeviceAccess(); };
@@ -1532,7 +1731,7 @@ globalThis.addEventListener('keydown', (event) => {
   if (event.ctrlKey || event.metaKey || event.altKey || vrActive) return;
   const target = event.target;
   const typing = target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable);
-  if (typing || modalBackdrop.classList.contains('open') || event.repeat) return;
+  if (typing || target instanceof HTMLElement && target.closest('button, a[href], [role="button"], [contenteditable="true"]') || modalBackdrop.classList.contains('open') || event.repeat) return;
   const key = event.key.toLowerCase();
   if (key === 'l') toggleLauncher();
   else if (key === 'h') void toggleHandControls();

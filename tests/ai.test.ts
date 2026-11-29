@@ -3,7 +3,10 @@ import { createAiApp } from '../src/applications/workspace';
 import {
   ai,
   AIError,
+  appendBoundedChatMessage,
   DEFAULT_AI_MODEL,
+  MAX_AI_HISTORY_MESSAGES,
+  MAX_AI_MESSAGE_LENGTH,
   OPENAI_CHAT_COMPLETIONS_URL,
   OpenAIChatClient,
   type ChatMessage,
@@ -187,12 +190,29 @@ describe('OpenAI chat client', () => {
   });
 });
 
-interface AiState {
-  schemaVersion: number;
-  history: ChatMessage[];
-  model: string;
-  scroll: number;
-}
+describe('bounded AI conversation memory', () => {
+  it('caps stored turns without starting with an orphaned assistant', () => {
+    const history: ChatMessage[] = [];
+    for (let index = 0; index < MAX_AI_HISTORY_MESSAGES + 20; index += 1) {
+      appendBoundedChatMessage(history, {
+        role: index % 2 === 0 ? 'user' : 'assistant',
+        content: `message-${index}`,
+      });
+      expect(history.length).toBeLessThanOrEqual(MAX_AI_HISTORY_MESSAGES);
+      expect(history[0].role).toBe('user');
+    }
+    expect(history).toHaveLength(MAX_AI_HISTORY_MESSAGES);
+    expect(history[0].content).toBe('message-20');
+    expect(history.at(-1)?.content).toBe(`message-${MAX_AI_HISTORY_MESSAGES + 19}`);
+  });
+
+  it('bounds prompt and response message length', () => {
+    const history: ChatMessage[] = [];
+    const message = appendBoundedChatMessage(history, { role: 'user', content: 'x'.repeat(MAX_AI_MESSAGE_LENGTH + 100) });
+    expect(message.content).toHaveLength(MAX_AI_MESSAGE_LENGTH);
+    expect(history).toEqual([message]);
+  });
+});
 
 function fakeCanvasContext(): CanvasRenderingContext2D {
   return {
@@ -204,6 +224,9 @@ function fakeCanvasContext(): CanvasRenderingContext2D {
     lineWidth: 1,
     save: vi.fn(),
     restore: vi.fn(),
+    translate: vi.fn(),
+    rect: vi.fn(),
+    clip: vi.fn(),
     beginPath: vi.fn(),
     moveTo: vi.fn(),
     arcTo: vi.fn(),
@@ -228,10 +251,6 @@ function aiContext() {
   return { context, requestRender, requestText };
 }
 
-function snapshot(app: ApplicationInstance): AiState {
-  return app.serialize?.() as AiState;
-}
-
 const instances: ApplicationInstance[] = [];
 
 function aiApp(context: ApplicationContext): ApplicationInstance {
@@ -240,7 +259,7 @@ function aiApp(context: ApplicationContext): ApplicationInstance {
   return app;
 }
 
-describe('AI spatial window state', () => {
+describe('AI memory-only window privacy', () => {
   let fetchMock: Mock<typeof fetch>;
 
   beforeEach(() => {
@@ -257,75 +276,29 @@ describe('AI spatial window state', () => {
     vi.unstubAllGlobals();
   });
 
-  it('restores conversation, model, and scroll without persisting or accepting API keys', () => {
+  it('exposes no persistence hooks and never accepts legacy secrets or prompts', () => {
     const harness = aiContext();
     const app = aiApp(harness.context);
     ai.setApiKey('sk-real-in-memory-secret');
     const consoleSpies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((method) => (
       vi.spyOn(console, method).mockImplementation(() => undefined)
     ));
-    app.restore?.({
+
+    expect(app.serialize).toBeUndefined();
+    expect(app.restore).toBeUndefined();
+    expect(() => app.restore?.({
       schemaVersion: 1,
-      history: [
-        { role: 'system', content: 'untrusted system prompt' },
-        { role: 'user', content: 'Hello.' },
-        { role: 'assistant', content: 'Hi there.' },
-      ],
-      model: '  gpt-custom  ',
-      scroll: 35,
-      busy: true,
+      history: [{ role: 'system', content: 'untrusted system prompt' }],
       apiKey: 'sk-injected-secret',
       accessToken: 'injected-token',
-      status: 'injected-status-secret',
-    });
-    const saved = snapshot(app);
-    expect(saved).toEqual({
-      schemaVersion: 1,
-      history: [
-        { role: 'user', content: 'Hello.' },
-        { role: 'assistant', content: 'Hi there.' },
-      ],
-      model: 'gpt-custom',
-      scroll: 35,
-    });
-    const serialized = JSON.stringify(saved);
-    expect(serialized).not.toMatch(/sk-real-in-memory-secret|sk-injected-secret|injected-token|injected-status-secret|untrusted system prompt/);
+    })).not.toThrow();
+    app.render(harness.context.window.context, 1024, 548, 0);
+
     expect(ai.hasApiKey()).toBe(true);
     consoleSpies.forEach((spy) => expect(spy).not.toHaveBeenCalled());
   });
 
-  it('caps conversation length, message size, model size, and scroll', () => {
-    const harness = aiContext();
-    const app = aiApp(harness.context);
-    app.restore?.({
-      schemaVersion: 1,
-      history: Array.from({ length: 100 }, (_, index) => ({ role: index % 2 ? 'assistant' : 'user', content: `${index}:${'x'.repeat(9_000)}` })),
-      model: 'm'.repeat(200),
-      scroll: Number.POSITIVE_INFINITY,
-    });
-    const saved = snapshot(app);
-    expect(saved.history).toHaveLength(60);
-    expect(saved.history[0].content).toMatch(/^40:/);
-    expect(saved.history[59].content).toMatch(/^99:/);
-    expect(saved.history.every((message) => message.content.length <= 8_000)).toBe(true);
-    expect(saved.model).toHaveLength(80);
-    expect(saved.scroll).toBe(0);
-  });
-
-  it('ignores malformed restore roots without throwing or changing valid state', () => {
-    const harness = aiContext();
-    const app = aiApp(harness.context);
-    app.restore?.({ schemaVersion: 1, history: [{ role: 'user', content: 'Keep me.' }], model: 'gpt-test' });
-    const before = snapshot(app);
-    for (const value of [null, [], 42, { schemaVersion: 2 }, { schemaVersion: 1, history: 'invalid' }]) {
-      expect(() => app.restore?.(value)).not.toThrow();
-      if (value === null || Array.isArray(value) || typeof value !== 'object' || (value as { schemaVersion?: number }).schemaVersion !== 1) {
-        expect(snapshot(app)).toEqual(before);
-      }
-    }
-  });
-
-  it('does not resend an in-flight request when its conversation is restored', async () => {
+  it('does not resend an in-flight request when another AI window opens', async () => {
     const harness = aiContext();
     const original = aiApp(harness.context);
     ai.setApiKey('sk-in-flight-secret');
@@ -334,20 +307,16 @@ describe('AI spatial window state', () => {
     harness.requestText.mockResolvedValueOnce('First question');
     original.openKeyboard?.();
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    const saved = snapshot(original);
-    expect(saved.history).toEqual([{ role: 'user', content: 'First question' }]);
-    expect(JSON.stringify(saved)).not.toContain('sk-in-flight-secret');
 
-    const restored = aiApp(harness.context);
-    restored.restore?.(saved);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    harness.requestText.mockResolvedValueOnce(null);
-    restored.openKeyboard?.();
+    const other = aiApp(harness.context);
+    expect(other.serialize).toBeUndefined();
+    expect(other.restore).toBeUndefined();
+    other.openKeyboard?.();
     await vi.waitFor(() => expect(harness.requestText).toHaveBeenCalledTimes(2));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
 
     resolveFetch(jsonResponse({ choices: [{ message: { content: 'Late answer.' } }] }));
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(snapshot(restored).history).toEqual(saved.history);
   });
 });

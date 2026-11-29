@@ -1,6 +1,6 @@
 import type { ApplicationContext, ApplicationInstance } from '../types';
 import { ellipsis, fillRoundedRect } from '../spatial/canvasUi';
-import { actionAt, drawButton, type CanvasAction } from './ui';
+import { actionAt, drawButton, isTapEvent, type CanvasAction } from './ui';
 
 export function createCompanionApp(context: ApplicationContext): ApplicationInstance {
   const actions: CanvasAction[] = [];
@@ -76,12 +76,12 @@ export function createCompanionApp(context: ApplicationContext): ApplicationInst
       ctx.fillText(ellipsis(ctx, endpoint || 'No local endpoint entered', width - 60), 30, status.pairingCode ? 314 : 264, width - 60);
 
       const buttonY = height - 96;
-      actions.push(drawButton(ctx, 16, buttonY, 150, 38, busy ? 'Pairing…' : active ? 'Re-pair' : 'Enter endpoint / pair', () => { void connect(); }, !settings.companionEnabled || busy, '#b694ff'));
-      actions.push(drawButton(ctx, 176, buttonY, 126, 38, 'Disconnect', () => context.disconnectCompanion(), !active && status.status !== 'pairing', '#ff9da8'));
-      actions.push(drawButton(ctx, 16, height - 50, 150, 38, settings.spatialMode === 'full' ? 'Full mode active' : 'Use full mode', () => context.updateSettings({ spatialMode: 'full' }), settings.spatialMode === 'full', '#78f0d0'));
-      actions.push(drawButton(ctx, 176, height - 50, 150, 38, settings.spatialMode === 'camera' ? 'Camera fallback' : 'Camera mode', () => context.updateSettings({ spatialMode: 'camera' }), settings.spatialMode === 'camera', '#75e7ff'));
+      actions.push(drawButton(ctx, 16, buttonY, 150, 38, busy ? 'Pairing…' : active ? 'Re-pair' : 'Enter endpoint / pair', () => { void connect(); }, busy, '#b694ff', settings.companionEnabled && !busy));
+      actions.push(drawButton(ctx, 176, buttonY, 126, 38, 'Disconnect', () => context.disconnectCompanion(), active, '#ff9da8', active || status.status === 'pairing'));
+      actions.push(drawButton(ctx, 16, height - 50, 150, 38, settings.spatialMode === 'full' ? 'Full mode active' : 'Use full mode', () => context.updateSettings({ spatialMode: 'full' }), settings.spatialMode === 'full', '#78f0d0', settings.spatialMode !== 'full'));
+      actions.push(drawButton(ctx, 176, height - 50, 150, 38, settings.spatialMode === 'camera' ? 'Camera fallback' : 'Camera mode', () => context.updateSettings({ spatialMode: 'camera' }), settings.spatialMode === 'camera', '#75e7ff', settings.spatialMode !== 'camera'));
     },
-    pointer: (x, y) => actionAt(actions, x, y),
+    pointer: (x, y, event) => isTapEvent(event) && actionAt(actions, x, y),
     serialize: () => ({ endpoint }),
     restore: (value) => {
       if (value && typeof value === 'object' && 'endpoint' in value && typeof value.endpoint === 'string') endpoint = value.endpoint.slice(0, 512);

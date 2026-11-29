@@ -137,7 +137,6 @@ export function restoreWindowState(value: unknown, index: number): WindowState |
         : candidate.anchorKind
       : undefined,
     pinned,
-    appState: candidate.appState,
     z: numberValue(candidate.z, index + 1, 1, 1_000_000),
   };
 }

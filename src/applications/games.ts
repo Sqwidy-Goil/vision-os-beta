@@ -465,7 +465,7 @@ function createMemoryController({ random, hooks }: ControllerOptions): GameContr
         ctx.fillText(faceUp ? MEMORY_SYMBOLS[pair] : '✦', rect.x + rect.width / 2, rect.y + rect.height / 2);
         ctx.textAlign = 'left';
         ctx.textBaseline = 'alphabetic';
-        actions.push({ ...rect, action: () => flip(index) });
+        actions.push({ ...rect, action: () => flip(index), enabled: true });
       });
       if (phase === 'won') {
         const bannerWidth = Math.min(430, bounds.width - 40);
@@ -632,7 +632,7 @@ function createEchoController({ random, hooks }: ControllerOptions): GameControl
         ctx.fillText(phase === 'repeat' ? 'PINCH' : phase === 'watch' && litPad === index ? 'ECHO' : 'PAD', rect.x + rect.width / 2, rect.y + rect.height / 2 + 28);
         ctx.textAlign = 'left';
         ctx.textBaseline = 'alphabetic';
-        actions.push({ ...rect, action: () => pressPad(index) });
+        actions.push({ ...rect, action: () => pressPad(index), enabled: phase === 'repeat' });
       });
       if (phase === 'idle' || phase === 'gameover') {
         const message = phase === 'idle' ? 'Pinch Start when ready' : 'Pinch Restart to try again';

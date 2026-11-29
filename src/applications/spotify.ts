@@ -445,21 +445,37 @@ export function createSpotifyApp(context: ApplicationContext, options: SpotifyAp
       actions.length = 0;
       rows.length = 0;
       const compact = width < 900;
+      const wrappedHeader = width < 530;
       const toggle = mapPlaybackCommand('toggle', playback);
       const controlEnabled = canControl();
 
-      fillRoundedRect(ctx, 16, 12, width - 32, 48, 13, 'rgba(255,255,255,.045)');
+      fillRoundedRect(ctx, 16, wrappedHeader ? 8 : 12, width - 32, wrappedHeader ? 62 : 48, 13, 'rgba(255,255,255,.045)');
       if (connected) {
-        actions.push(drawButton(ctx, 28, 20, 92, 34, 'Search', search, false, '#7cf5c8'));
-        actions.push(drawButton(ctx, 128, 20, 86, 34, 'Refresh', () => { void refreshPlayback(true); }, playbackLoading, '#7cf5c8'));
-        if (controlEnabled) {
-          actions.push(drawButton(ctx, 222, 20, 42, 34, 'Prev', () => transport('previous'), false, '#7cf5c8'));
-          actions.push(drawButton(ctx, 272, 20, 88, 34, toggle?.operation === 'pause' ? 'Pause' : 'Play', () => transport('toggle'), false, '#7cf5c8'));
-          actions.push(drawButton(ctx, 368, 20, 42, 34, 'Next', () => transport('next'), false, '#7cf5c8'));
+        if (wrappedHeader) {
+          actions.push(drawButton(ctx, 20, 10, 80, 28, 'Search', search, false, '#7cf5c8'));
+          actions.push(drawButton(ctx, 104, 10, 76, 28, playbackLoading ? 'Reading…' : 'Refresh', () => { void refreshPlayback(true); }, playbackLoading, '#7cf5c8', !playbackLoading));
+          const transportX = (width - 188) / 2;
+          if (controlEnabled) {
+            actions.push(drawButton(ctx, transportX, 40, 42, 28, 'Prev', () => transport('previous'), false, '#7cf5c8'));
+            actions.push(drawButton(ctx, transportX + 50, 40, 88, 28, toggle?.operation === 'pause' ? 'Pause' : 'Play', () => transport('toggle'), false, '#7cf5c8'));
+            actions.push(drawButton(ctx, transportX + 146, 40, 42, 28, 'Next', () => transport('next'), false, '#7cf5c8'));
+          } else {
+            drawDisabledButton(ctx, transportX, 40, 42, 28, 'Prev');
+            drawDisabledButton(ctx, transportX + 50, 40, 88, 28, 'Play');
+            drawDisabledButton(ctx, transportX + 146, 40, 42, 28, 'Next');
+          }
         } else {
-          drawDisabledButton(ctx, 222, 20, 42, 34, 'Prev');
-          drawDisabledButton(ctx, 272, 20, 88, 34, 'Play');
-          drawDisabledButton(ctx, 368, 20, 42, 34, 'Next');
+          actions.push(drawButton(ctx, 28, 20, 92, 34, 'Search', search, false, '#7cf5c8'));
+          actions.push(drawButton(ctx, 128, 20, 86, 34, playbackLoading ? 'Reading…' : 'Refresh', () => { void refreshPlayback(true); }, playbackLoading, '#7cf5c8', !playbackLoading));
+          if (controlEnabled) {
+            actions.push(drawButton(ctx, 222, 20, 42, 34, 'Prev', () => transport('previous'), false, '#7cf5c8'));
+            actions.push(drawButton(ctx, 272, 20, 88, 34, toggle?.operation === 'pause' ? 'Pause' : 'Play', () => transport('toggle'), false, '#7cf5c8'));
+            actions.push(drawButton(ctx, 368, 20, 42, 34, 'Next', () => transport('next'), false, '#7cf5c8'));
+          } else {
+            drawDisabledButton(ctx, 222, 20, 42, 34, 'Prev');
+            drawDisabledButton(ctx, 272, 20, 88, 34, 'Play');
+            drawDisabledButton(ctx, 368, 20, 42, 34, 'Next');
+          }
         }
         if (!compact) {
           if (controlEnabled) {
@@ -476,24 +492,33 @@ export function createSpotifyApp(context: ApplicationContext, options: SpotifyAp
           if (seekForward && controlEnabled) actions.push(drawButton(ctx, 646, 20, 52, 34, '+10s', () => { void runTransport(seekForward); }, false, '#7cf5c8'));
           else drawDisabledButton(ctx, 646, 20, 52, 34, '+10s');
         }
-        actions.push(drawButton(ctx, width - 112, 20, 92, 34, 'Disconnect', disconnect, false, '#ff9db0'));
+        actions.push(drawButton(ctx, width - 112, wrappedHeader ? 10 : 20, 92, wrappedHeader ? 28 : 34, 'Disconnect', disconnect, false, '#ff9db0'));
       } else {
-        actions.push(drawButton(ctx, 28, 20, 128, 34, authorizationPending ? 'Connecting…' : 'Connect Spotify', connect, authorizationPending, '#7cf5c8'));
+        actions.push(drawButton(ctx, 28, 20, 128, 34, authorizationPending ? 'Connecting…' : 'Connect Spotify', connect, authorizationPending, '#7cf5c8', !authorizationPending && !context.isVrActive()));
         if (auth.hasSession) actions.push(drawButton(ctx, 164, 20, 104, 34, 'Disconnect', disconnect, false, '#ff9db0'));
       }
       ctx.fillStyle = failure ? '#ffb3bc' : '#9aacc4';
       ctx.font = '11px -apple-system, BlinkMacSystemFont, sans-serif';
-      ctx.fillText(ellipsis(ctx, status, width - 36), 28, 74, width - 56);
+      ctx.fillText(ellipsis(ctx, status, width - 36), 28, wrappedHeader ? 80 : 74, width - 56);
 
-      fillRoundedRect(ctx, 16, 86, width - 32, 40, 12, 'rgba(124,245,200,.055)');
+      const noteTop = wrappedHeader ? 88 : 86;
+      fillRoundedRect(ctx, 16, noteTop, width - 32, 40, 12, 'rgba(124,245,200,.055)');
       ctx.fillStyle = '#b7f8de';
-      ctx.font = '650 11px -apple-system, BlinkMacSystemFont, sans-serif';
-      wrapLines(SPOTIFY_REMOTE_CONTROL_LABEL, width - 56, (value) => ctx.measureText(value).width)
-        .forEach((line, index) => ctx.fillText(line, 28, 102 + index * 14, width - 56));
+      ctx.font = wrappedHeader ? '600 10px -apple-system, BlinkMacSystemFont, sans-serif' : '650 11px -apple-system, BlinkMacSystemFont, sans-serif';
+      const noteLines = wrapLines(SPOTIFY_REMOTE_CONTROL_LABEL, width - 56, (value) => ctx.measureText(value).width);
+      (wrappedHeader ? noteLines.slice(0, 3) : noteLines)
+        .forEach((line, index) => ctx.fillText(line, 28, noteTop + (wrappedHeader ? 12 : 16) + index * (wrappedHeader ? 12 : 14), width - 56));
       const contentTop = 138;
 
       if (!connected) {
         drawDisconnectedState(ctx, width, height, contentTop, Boolean(auth.clientId), failure, actions, connect, context.isVrActive());
+        return;
+      }
+      if (failure && !searching) {
+        drawFailureState(ctx, width, height, contentTop, failure, actions, () => {
+          if (failureSource === 'search' && query) void runSearch(query);
+          else void refreshPlayback(true);
+        });
         return;
       }
 
@@ -543,13 +568,6 @@ export function createSpotifyApp(context: ApplicationContext, options: SpotifyAp
       ctx.fillText(query ? `${total} Spotify matches` : 'Spotify Web API', width - 24, 256);
       ctx.textAlign = 'left';
 
-      if (failure && !searching) {
-        drawFailureState(ctx, width, height, resultTop, failure, actions, () => {
-          if (failureSource === 'search' && query) void runSearch(query);
-          else void refreshPlayback(true);
-        });
-        return;
-      }
       if (!tracks.length) {
         drawEmptyResults(ctx, width, height, resultTop, connected, query, searching);
         return;
@@ -559,30 +577,34 @@ export function createSpotifyApp(context: ApplicationContext, options: SpotifyAp
       ctx.beginPath();
       ctx.rect(16, resultTop, width - 32, Math.max(0, resultBottom - resultTop));
       ctx.clip();
-      ctx.translate(0, -scroll);
       tracks.forEach((track, index) => {
         const y = resultTop + index * SEARCH_ROW_HEIGHT;
-        if (y + SEARCH_ROW_HEIGHT - scroll < resultTop || y - scroll > resultBottom) return;
+        const rowY = y + 3 - scroll;
+        const rowHeight = SEARCH_ROW_HEIGHT - 7;
+        if (rowY + rowHeight < resultTop || rowY > resultBottom) return;
+        const rowFullyVisible = rowY >= resultTop && rowY + rowHeight <= resultBottom;
         const active = playback?.item?.uri === track.uri;
-        fillRoundedRect(ctx, 20, y + 3, width - 40, SEARCH_ROW_HEIGHT - 7, 11, active ? 'rgba(124,245,200,.11)' : 'rgba(255,255,255,.035)');
+        fillRoundedRect(ctx, 20, rowY, width - 40, rowHeight, 11, active ? 'rgba(124,245,200,.11)' : 'rgba(255,255,255,.035)');
         if (active) {
-          roundedRect(ctx, 20, y + 3, width - 40, SEARCH_ROW_HEIGHT - 7, 11);
+          roundedRect(ctx, 20, rowY, width - 40, rowHeight, 11);
           ctx.strokeStyle = 'rgba(124,245,200,.42)';
           ctx.stroke();
         }
         ctx.fillStyle = active ? '#7cf5c8' : '#e8f2ff';
         ctx.font = '650 14px -apple-system, BlinkMacSystemFont, sans-serif';
-        ctx.fillText(ellipsis(ctx, track.name, width - 210), 34, y + 27, width - 210);
+        ctx.fillText(ellipsis(ctx, track.name, width - 210), 34, y + 27 - scroll, width - 210);
         ctx.fillStyle = '#9aacc4';
         ctx.font = '11px -apple-system, BlinkMacSystemFont, sans-serif';
         const detail = `${track.artists.join(', ') || 'Unknown artist'} — ${track.albumName || 'Spotify'} • ${formatTime(track.durationMs / 1000)}`;
-        ctx.fillText(ellipsis(ctx, detail, width - 210), 34, y + 48, width - 210);
-        rows.push({ track, x: 20, y: y + 3 - scroll, width: width - 40, height: SEARCH_ROW_HEIGHT - 7 });
-        if (canControl()) actions.push(drawButton(ctx, width - 126, y + 17 - scroll, 88, 38, active && playback?.isPlaying ? 'Playing' : 'Play', () => { void runTransport(mapTrackCommand(track)); }, active, '#7cf5c8'));
-        else drawDisabledButton(ctx, width - 126, y + 17 - scroll, 88, 38, 'No device');
+        ctx.fillText(ellipsis(ctx, detail, width - 210), 34, y + 48 - scroll, width - 210);
+        if (rowFullyVisible) {
+          rows.push({ track, x: 20, y: rowY, width: width - 40, height: rowHeight });
+          if (canControl()) actions.push(drawButton(ctx, width - 126, y + 17 - scroll, 88, 38, active && playback?.isPlaying ? 'Playing' : 'Play', () => { void runTransport(mapTrackCommand(track)); }, active, '#7cf5c8'));
+          else drawDisabledButton(ctx, width - 126, y + 17 - scroll, 88, 38, 'No device');
+        }
       });
       ctx.restore();
-      if (hasMore) actions.push(drawButton(ctx, width - 172, height - 46, 148, 34, 'Load more', () => { void runSearch(query, true); }, searching, '#7cf5c8'));
+      if (hasMore) actions.push(drawButton(ctx, width - 172, height - 46, 148, 34, 'Load more', () => { void runSearch(query, true); }, searching, '#7cf5c8', !searching));
     },
     pointer: (x, y, event) => {
       if (event.type !== 'pointerup' && event.type !== 'click') return false;
@@ -670,6 +692,7 @@ function drawDisconnectedState(
   vrActive: boolean,
 ): void {
   const center = top + (height - top) / 2;
+  const lineHeight = height < 420 ? 18 : 24;
   ctx.textAlign = 'center';
   ctx.fillStyle = failure ? '#ffb3bc' : '#7cf5c8';
   ctx.font = '700 20px -apple-system, BlinkMacSystemFont, sans-serif';
@@ -684,14 +707,23 @@ function drawDisconnectedState(
       clientConfigured ? 'Connect outside VR to authorize this browser with Spotify.' : 'Add the public Client ID from your Spotify Developer Dashboard, then authorize outside VR.',
       'Development Mode requires the app owner to have active Premium and has user limits.',
     ];
-  lines.slice(0, 5).forEach((line, index) => ctx.fillText(line, width / 2, center - 43 + index * 24, width - 100));
+  let textBottom = center - 43;
+  lines.slice(0, 5).forEach((line, index) => {
+    const baseline = center - 43 + index * lineHeight;
+    ctx.fillText(line, width / 2, baseline, width - 100);
+    textBottom = baseline;
+  });
   if (vrActive) {
     ctx.fillStyle = '#ffe0aa';
     ctx.font = '650 12px -apple-system, BlinkMacSystemFont, sans-serif';
-    ctx.fillText('No authorization redirect is opened from stereo VR. Exit VR to connect.', width / 2, center + 91, width - 80);
+    textBottom = center - 43 + lines.slice(0, 5).length * lineHeight;
+    ctx.fillText(ellipsis(ctx, 'No authorization redirect is opened from stereo VR. Exit VR to connect.', width - 120), width / 2, textBottom, width - 80);
   }
   ctx.textAlign = 'left';
-  if (!failure) actions.push(drawButton(ctx, width / 2 - 90, center + 112, 180, 42, 'Connect Spotify', connect, false, '#7cf5c8'));
+  if (!failure) {
+    const buttonY = Math.max(top + 8, Math.min(height - 54, textBottom + 20));
+    actions.push(drawButton(ctx, width / 2 - 90, buttonY, 180, 42, 'Connect Spotify', connect, false, '#7cf5c8', !vrActive));
+  }
 }
 
 function drawFailureState(
@@ -705,9 +737,15 @@ function drawFailureState(
 ): void {
   ctx.fillStyle = '#ffb3bc';
   ctx.font = '650 14px -apple-system, BlinkMacSystemFont, sans-serif';
-  wrapLines(failure, width - 80, (value) => ctx.measureText(value).width).slice(0, 4)
-    .forEach((line, index) => ctx.fillText(line, 32, top + 30 + index * 22, width - 64));
-  actions.push(drawButton(ctx, 32, Math.min(height - 52, top + 126), 120, 36, 'Retry', retry, false, '#ff9db0'));
+  const lines = wrapLines(failure, width - 80, (value) => ctx.measureText(value).width).slice(0, 4);
+  let textBottom = top;
+  lines.forEach((line, index) => {
+    const baseline = top + 30 + index * 22;
+    ctx.fillText(line, 32, baseline, width - 64);
+    textBottom = baseline;
+  });
+  const buttonY = Math.max(top + 8, Math.min(height - 52, textBottom + 20));
+  actions.push(drawButton(ctx, 32, buttonY, 120, 36, 'Retry', retry, false, '#ff9db0'));
 }
 
 function drawEmptyResults(

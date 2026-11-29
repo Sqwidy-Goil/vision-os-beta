@@ -4,16 +4,21 @@ import {
   NotesRepository,
   createNote,
   createNotesApp,
+  filterNotes,
+  noteAsText,
+  noteExportFilename,
   noteTitle,
+  notesBackupJson,
+  notesControlState,
+  notesLayout,
   parseNotesDocument,
   removeNote,
-  restoreNotesSnapshot,
   selectedNoteId,
   updateNoteBody,
   wrapNoteLines,
   type NotesAppOptions,
-  type NotesSnapshot,
   type NotesStorage,
+  type NotesToolbarAction,
 } from '../src/applications/notes';
 import type { ApplicationContext, ApplicationInstance } from '../src/types';
 
@@ -70,8 +75,20 @@ function click(app: ApplicationInstance, x: number, y: number): boolean {
   return app.pointer?.(x, y, { type: 'pointerup' } as PointerEvent) ?? false;
 }
 
-function snapshot(app: ApplicationInstance): NotesSnapshot {
-  return app.serialize?.() as NotesSnapshot;
+function clickAction(app: ApplicationInstance, id: NotesToolbarAction, width = 1024, hasSearchQuery = false): boolean {
+  const bounds = notesLayout(width, hasSearchQuery).actions[id];
+  return click(app, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+}
+
+function renderedText(ctx: CanvasRenderingContext2D): string[] {
+  return vi.mocked(ctx.fillText).mock.calls.map(([text]) => String(text));
+}
+
+async function waitForRenderedText(app: ApplicationInstance, ctx: CanvasRenderingContext2D, text: string): Promise<void> {
+  await vi.waitFor(() => {
+    app.render(ctx, 1024, 548, 0);
+    expect(renderedText(ctx)).toContain(text);
+  });
 }
 
 const instances: ApplicationInstance[] = [];
@@ -153,12 +170,50 @@ describe('Notes model and IndexedDB repository', () => {
     expect(wrapNoteLines('W', 5, () => 100)).toEqual(['W']);
   });
 
-  it('restores selection and scroll while rejecting malformed snapshots', () => {
-    const notes = [createNote('One', 10, 'one'), createNote('Two', 20, 'two')];
-    expect(restoreNotesSnapshot({ schemaVersion: 1, notes, selectedId: 'two', listScroll: 25, editorScroll: 40 }))
-      .toMatchObject({ selectedId: 'two', listScroll: 25, editorScroll: 40 });
-    expect(restoreNotesSnapshot({ schemaVersion: 1, notes, selectedId: 'missing' })?.selectedId).toBe('two');
-    expect(restoreNotesSnapshot({ schemaVersion: 1, notes: [{ id: 'bad' }] })).toBeNull();
+  it('filters titles and bodies and derives disabled-control state from real app state', () => {
+    const notes = [
+      createNote('Shopping list\nMilk and oats', 10, 'one'),
+      createNote('Meeting\nDiscuss the launch', 20, 'two'),
+      createNote('LAUNCH ideas', 30, 'three'),
+    ];
+    expect(filterNotes(notes, ' launch ').map((note) => note.id)).toEqual(['two', 'three']);
+    expect(filterNotes(notes, 'MILK').map((note) => note.id)).toEqual(['one']);
+    expect(filterNotes(notes, 'missing')).toEqual([]);
+    expect(filterNotes(notes, '   ')).toBe(notes);
+
+    expect(notesControlState('loading', false, false)).toMatchObject({
+      newNote: false,
+      edit: false,
+      delete: false,
+      saveNow: false,
+      exportNote: false,
+      exportAll: false,
+    });
+    expect(notesControlState('saved', true, false)).toMatchObject({
+      newNote: true,
+      edit: true,
+      delete: true,
+      saveNow: false,
+      exportNote: true,
+      exportAll: true,
+    });
+    expect(notesControlState('dirty', true, true, true)).toMatchObject({
+      saveNow: true,
+      clearSearch: true,
+    });
+    expect(notesControlState('saving', true, true).saveNow).toBe(false);
+    expect(notesControlState('error', true, true).saveNow).toBe(true);
+  });
+
+  it('builds plain-text exports and a repository-compatible JSON backup', () => {
+    const note = createNote('Weekly plan\nShip notes', 10, 'one');
+    expect(noteAsText(note)).toBe('Weekly plan\n\nWeekly plan\nShip notes');
+    expect(noteExportFilename(note)).toBe('Weekly-plan.txt');
+    expect(noteExportFilename({ ...note, title: '***' })).toBe('note.txt');
+
+    const backup = notesBackupJson([note]);
+    expect(JSON.parse(backup)).toEqual({ schemaVersion: 1, notes: [note] });
+    expect(parseNotesDocument(JSON.parse(backup))).toEqual([note]);
   });
 });
 
@@ -172,27 +227,25 @@ describe('Notes Canvas application', () => {
     harness.requestText.mockResolvedValue('Edited title\nSecond line\n\nFourth line');
     harness.requestConfirm.mockResolvedValue(true);
     const app = notesApp(harness.context, storage, { debounceMs: 60_000, now: () => 30 });
-    await vi.waitFor(() => expect(snapshot(app).notes).toHaveLength(2));
+    await waitForRenderedText(app, harness.ctx, 'Second note');
 
     app.render(harness.ctx, 1024, 548, 0);
     expect(click(app, 100, 140)).toBe(true);
-    expect(snapshot(app).selectedId).toBe('two');
-
-    expect(click(app, 165, 36)).toBe(true);
+    expect(clickAction(app, 'edit')).toBe(true);
     expect(harness.requestText).toHaveBeenCalledWith(expect.objectContaining({
       title: 'Second note',
       value: 'Second note',
       submitLabel: 'Save note',
+      multiline: true,
     }));
-    await vi.waitFor(() => expect(snapshot(app).notes[0].body).toContain('Second line'));
+    await waitForRenderedText(app, harness.ctx, 'Edited title');
     expect(storage.set).not.toHaveBeenCalled();
 
-    expect(click(app, 257, 36)).toBe(true);
+    expect(clickAction(app, 'delete')).toBe(true);
     expect(harness.requestConfirm).toHaveBeenCalledWith(expect.stringContaining('Edited title'));
-    await vi.waitFor(() => expect(snapshot(app).notes).toHaveLength(1));
     await vi.waitFor(() => expect(storage.set).toHaveBeenCalled());
-    expect(snapshot(app).notes.map((note) => note.id)).toEqual(['one']);
-    expect(snapshot(app).selectedId).toBe('one');
+    expect(parseNotesDocument(storage.values.get(NOTES_STORAGE_KEY)).map((note) => note.id)).toEqual(['one']);
+    await waitForRenderedText(app, harness.ctx, 'First note');
   });
 
   it('creates a note immediately and keeps it in memory when IndexedDB rejects the write', async () => {
@@ -201,14 +254,14 @@ describe('Notes Canvas application', () => {
     const harness = appContext();
     harness.requestText.mockResolvedValue('New local body');
     const app = notesApp(harness.context, storage, { createId: () => 'created', now: () => 50 });
-    await vi.waitFor(() => expect(harness.requestRender).toHaveBeenCalled());
+    await waitForRenderedText(app, harness.ctx, 'No local notes');
 
     app.render(harness.ctx, 1024, 548, 0);
-    expect(click(app, 72, 36)).toBe(true);
-    await vi.waitFor(() => expect(snapshot(app).notes).toHaveLength(1));
+    expect(clickAction(app, 'newNote')).toBe(true);
     await vi.waitFor(() => expect(storage.set).toHaveBeenCalled());
-    expect(snapshot(app).notes[0]).toMatchObject({ id: 'created', body: 'New local body' });
-    expect(harness.requestText).toHaveBeenCalledWith(expect.objectContaining({ submitLabel: 'Create note' }));
+    expect(parseNotesDocument(storage.set.mock.calls[0][1])[0]).toMatchObject({ id: 'created', body: 'New local body' });
+    await waitForRenderedText(app, harness.ctx, 'New local body');
+    expect(harness.requestText).toHaveBeenCalledWith(expect.objectContaining({ submitLabel: 'Create note', multiline: true }));
   });
 
   it('does not delete when confirmation is cancelled or text entry is cancelled', async () => {
@@ -217,13 +270,13 @@ describe('Notes Canvas application', () => {
     harness.requestConfirm.mockResolvedValue(false);
     harness.requestText.mockResolvedValue(null);
     const app = notesApp(harness.context, storage);
-    await vi.waitFor(() => expect(snapshot(app).notes).toHaveLength(1));
+    await waitForRenderedText(app, harness.ctx, 'Keep me');
     app.render(harness.ctx, 1024, 548, 0);
 
-    click(app, 257, 36);
-    click(app, 72, 36);
+    clickAction(app, 'delete');
+    clickAction(app, 'newNote');
     await Promise.resolve();
-    expect(snapshot(app).notes).toHaveLength(1);
+    await waitForRenderedText(app, harness.ctx, 'Keep me');
     expect(storage.set).not.toHaveBeenCalled();
   });
 
@@ -235,21 +288,23 @@ describe('Notes Canvas application', () => {
     const debounceMs = 500;
     const app = notesApp(harness.context, storage, { debounceMs, now: () => 20 });
     await vi.advanceTimersByTimeAsync(0);
-    expect(snapshot(app).notes).toHaveLength(1);
     app.render(harness.ctx, 1024, 548, 0);
+    expect(renderedText(harness.ctx)).toContain('Before');
 
-    click(app, 165, 36);
+    clickAction(app, 'edit');
     await vi.advanceTimersByTimeAsync(0);
-    expect(snapshot(app).notes[0].body).toBe('First edit');
+    app.render(harness.ctx, 1024, 548, 0);
+    expect(renderedText(harness.ctx)).toContain('First edit');
     await vi.advanceTimersByTimeAsync(debounceMs - 1);
     expect(storage.set).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(storage.set).toHaveBeenCalledTimes(1);
     expect(storage.values.get(NOTES_STORAGE_KEY)).toMatchObject({ notes: [{ body: 'First edit' }] });
 
-    click(app, 165, 36);
+    clickAction(app, 'edit');
     await vi.advanceTimersByTimeAsync(0);
-    expect(snapshot(app).notes[0].body).toBe('Latest edit');
+    app.render(harness.ctx, 1024, 548, 0);
+    expect(renderedText(harness.ctx)).toContain('Latest edit');
     expect(storage.set).toHaveBeenCalledTimes(1);
     app.destroy?.();
     await vi.advanceTimersByTimeAsync(0);
@@ -258,37 +313,36 @@ describe('Notes Canvas application', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('serializes and restores notes, selection, and independent list/editor scroll', async () => {
-    const storage = memoryStorage();
-    const harness = appContext();
-    const app = notesApp(harness.context, storage, { debounceMs: 60_000 });
-    const longBody = Array.from({ length: 80 }, (_, index) => `Line ${index}`).join('\n');
-    const value: NotesSnapshot = {
+  it('keeps independent wheel scrolling without exposing notes through window state', async () => {
+    const storage = memoryStorage({
       schemaVersion: 1,
       notes: [
-        createNote(longBody, 20, 'two'),
+        createNote(Array.from({ length: 80 }, (_, index) => `Line ${index}`).join('\n'), 20, 'two'),
         ...Array.from({ length: 6 }, (_, index) => createNote(`List note ${index}`, 10 - index, `list-${index}`)),
         createNote('One', 0, 'one'),
       ],
-      selectedId: 'two',
-      listScroll: 15,
-      editorScroll: 35,
-    };
-    app.restore?.(value);
-    expect(snapshot(app)).toEqual(value);
-    await vi.waitFor(() => expect(storage.set).toHaveBeenCalled());
+    });
+    const harness = appContext();
+    const app = notesApp(harness.context, storage, { debounceMs: 60_000 });
+    await waitForRenderedText(app, harness.ctx, 'Line 0');
+    expect(app.serialize).toBeUndefined();
+    expect(app.restore).toBeUndefined();
 
     app.render(harness.ctx, 1024, 548, 0);
+    vi.mocked(harness.ctx.translate).mockClear();
     app.pointer?.(100, 200, { type: 'pointermove' } as PointerEvent);
     app.scroll?.(10_000);
-    const listScroll = snapshot(app).listScroll;
-    expect(listScroll).toBeGreaterThan(0);
+    app.render(harness.ctx, 1024, 548, 0);
+    const listTranslations = vi.mocked(harness.ctx.translate).mock.calls;
+    expect(listTranslations[0][1]).toBeLessThan(0);
+    expect(listTranslations[1][1]).toBeCloseTo(0);
+
+    vi.mocked(harness.ctx.translate).mockClear();
     app.pointer?.(600, 200, { type: 'pointermove' } as PointerEvent);
     app.scroll?.(10_000);
-    expect(snapshot(app).editorScroll).toBeGreaterThan(snapshot(app).listScroll);
-
-    const before = snapshot(app);
-    app.restore?.({ schemaVersion: 1, notes: [{ id: 'bad' }] });
-    expect(snapshot(app)).toEqual(before);
+    app.render(harness.ctx, 1024, 548, 0);
+    const editorTranslations = vi.mocked(harness.ctx.translate).mock.calls;
+    expect(Math.abs(editorTranslations[1][1])).toBeGreaterThan(Math.abs(listTranslations[0][1]));
+    expect(storage.set).not.toHaveBeenCalled();
   });
 });

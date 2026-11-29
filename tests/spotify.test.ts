@@ -25,6 +25,7 @@ import {
   type SpotifyTrack,
 } from '../src/services/spotify';
 import type { ApplicationContext, ApplicationInstance } from '../src/types';
+import * as ui from '../src/applications/ui';
 
 const CLIENT_ID = 'public-client-id';
 const REDIRECT_URI = 'http://127.0.0.1:5173/';
@@ -171,6 +172,79 @@ function clientDouble() {
     setRepeat: vi.fn(async () => undefined),
     getAvailableDevices: vi.fn(async () => []),
   };
+}
+
+interface DrawnButton {
+  label: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function drawButtonSpy() {
+  return vi.spyOn(ui, 'drawButton');
+}
+
+type DrawButtonSpy = ReturnType<typeof drawButtonSpy>;
+
+function recordedButtons(spy: DrawButtonSpy): DrawnButton[] {
+  return spy.mock.calls.map(([, x, y, width, height, label]) => ({ label, x, y, width, height }));
+}
+
+function requireButton(buttons: DrawnButton[], label: string): DrawnButton {
+  const button = buttons.find((candidate) => candidate.label === label);
+  expect(button).toBeDefined();
+  return button!;
+}
+
+function expectButtonLayout(buttons: DrawnButton[], width: number, height: number): void {
+  for (const button of buttons) {
+    expect(button.x).toBeGreaterThanOrEqual(0);
+    expect(button.y).toBeGreaterThanOrEqual(0);
+    expect(button.x + button.width).toBeLessThanOrEqual(width);
+    expect(button.y + button.height).toBeLessThanOrEqual(height);
+  }
+  for (let first = 0; first < buttons.length; first += 1) {
+    for (let second = first + 1; second < buttons.length; second += 1) {
+      const a = buttons[first];
+      const b = buttons[second];
+      expect(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y).toBe(true);
+    }
+  }
+}
+
+async function connectedSpotify() {
+  const fetchMock = vi.fn<typeof fetch>();
+  const { auth } = await authorize(fetchMock);
+  const client = clientDouble();
+  const harness = spotifyContext();
+  const buttons = drawButtonSpy();
+  const app = createSpotifyApp(harness.context, { auth, client: client as unknown as SpotifyClient, now: () => 1_000 });
+  instances.push(app);
+  await vi.waitFor(() => expect(harness.requestRender).toHaveBeenCalledTimes(2));
+  return { auth, client, harness, buttons, app };
+}
+
+type ConnectedSpotify = Awaited<ReturnType<typeof connectedSpotify>>;
+
+function disconnectedSpotify(vrActive = false) {
+  const auth = new SpotifyAuth({ fetchImpl: vi.fn<typeof fetch>(), cryptoSource: mockCrypto(), pendingStorage: pendingStorage() });
+  const client = clientDouble();
+  const harness = spotifyContext(vrActive);
+  const buttons = drawButtonSpy();
+  const app = createSpotifyApp(harness.context, { auth, client: client as unknown as SpotifyClient });
+  instances.push(app);
+  return { auth, client, harness, buttons, app };
+}
+
+async function runCanvasSearch(setup: ConnectedSpotify, width: number, height: number): Promise<void> {
+  setup.harness.requestText.mockResolvedValue('demo track');
+  setup.app.render(setup.harness.ctx, width, height, 0);
+  const search = requireButton(recordedButtons(setup.buttons), 'Search');
+  expect(click(setup.app, search.x + search.width / 2, search.y + search.height / 2)).toBe(true);
+  await vi.waitFor(() => expect(setup.client.search).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(setup.harness.requestRender).toHaveBeenCalledTimes(4));
 }
 
 const instances: ApplicationInstance[] = [];
@@ -476,6 +550,163 @@ describe('Spotify Canvas UI action mapping', () => {
     expect(mapTrackCommand(trackFixture())).toEqual({ operation: 'play-track', uri: 'spotify:track:track1' });
   });
 
+  it.each([320, 360, 400, 480])('wraps compact header controls and dispatches every button center at width %i', async (width) => {
+    const setup = await connectedSpotify();
+    setup.app.render(setup.harness.ctx, width, 368, 0);
+    const header = recordedButtons(setup.buttons).filter((button) => button.y < 100);
+    expect(header.map((button) => button.label)).toEqual(['Search', 'Refresh', 'Prev', 'Pause', 'Next', 'Disconnect']);
+    expectButtonLayout(header, width, 368);
+
+    let renderCount = setup.harness.requestRender.mock.calls.length;
+    const pressHeader = async (label: string, additionalRenders: number): Promise<void> => {
+      setup.buttons.mockClear();
+      setup.app.render(setup.harness.ctx, width, 368, 0);
+      const button = requireButton(recordedButtons(setup.buttons), label);
+      expect(click(setup.app, button.x + button.width / 2, button.y + button.height / 2)).toBe(true);
+      if (additionalRenders) {
+        await vi.waitFor(() => expect(setup.harness.requestRender).toHaveBeenCalledTimes(renderCount + additionalRenders));
+      }
+      renderCount += additionalRenders;
+    };
+
+    await pressHeader('Search', 0);
+    expect(setup.harness.requestText).toHaveBeenCalledOnce();
+    await pressHeader('Refresh', 2);
+    expect(setup.client.getPlaybackState).toHaveBeenCalledTimes(2);
+    await pressHeader('Prev', 4);
+    expect(setup.client.previous).toHaveBeenCalledOnce();
+    await pressHeader('Pause', 4);
+    expect(setup.client.pause).toHaveBeenCalledOnce();
+    await pressHeader('Next', 4);
+    expect(setup.client.next).toHaveBeenCalledOnce();
+    await pressHeader('Disconnect', 1);
+    expect(setup.auth.hasSession).toBe(false);
+    expect(setup.client.play).not.toHaveBeenCalled();
+  });
+
+  it('preserves the desktop header geometry', async () => {
+    const setup = await connectedSpotify();
+    setup.app.render(setup.harness.ctx, 1024, 548, 0);
+    const header = recordedButtons(setup.buttons).filter((button) => button.y === 20);
+    expect(header).toEqual([
+      { label: 'Search', x: 28, y: 20, width: 92, height: 34 },
+      { label: 'Refresh', x: 128, y: 20, width: 86, height: 34 },
+      { label: 'Prev', x: 222, y: 20, width: 42, height: 34 },
+      { label: 'Pause', x: 272, y: 20, width: 88, height: 34 },
+      { label: 'Next', x: 368, y: 20, width: 42, height: 34 },
+      { label: 'Shuffle off', x: 418, y: 20, width: 78, height: 34 },
+      { label: 'Repeat off', x: 504, y: 20, width: 74, height: 34 },
+      { label: '−10s', x: 586, y: 20, width: 52, height: 34 },
+      { label: '+10s', x: 646, y: 20, width: 52, height: 34 },
+      { label: 'Disconnect', x: 912, y: 20, width: 92, height: 34 },
+    ]);
+  });
+
+  it.each([320, 367, 368])('keeps hidden rows inactive and Load more searching at height %i', async (height) => {
+    const setup = await connectedSpotify();
+    setup.client.search
+      .mockResolvedValueOnce({ tracks: [trackFixture('track1'), trackFixture('track2')], total: 20, offset: 0, limit: 8, hasMore: true })
+      .mockResolvedValue({ tracks: [trackFixture('track3')], total: 20, offset: 8, limit: 8, hasMore: true });
+    await runCanvasSearch(setup, 320, height);
+
+    setup.buttons.mockClear();
+    setup.app.render(setup.harness.ctx, 320, height, 0);
+    expectButtonLayout(recordedButtons(setup.buttons), 320, height);
+    expect(recordedButtons(setup.buttons).filter((button) => button.label === 'Play' && button.y > 200)).toEqual([]);
+    const hiddenRowButton = { x: 320 - 126 + 44, y: 266 + 17 + 19 };
+    expect(click(setup.app, hiddenRowButton.x, hiddenRowButton.y)).toBe(height === 320);
+    if (height === 320) {
+      await vi.waitFor(() => expect(setup.client.search).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(setup.harness.requestRender).toHaveBeenCalledTimes(6));
+    } else {
+      expect(setup.client.search).toHaveBeenCalledTimes(1);
+    }
+    expect(setup.client.play).not.toHaveBeenCalled();
+
+    setup.buttons.mockClear();
+    setup.app.render(setup.harness.ctx, 320, height, 0);
+    const loadMore = requireButton(recordedButtons(setup.buttons), 'Load more');
+    expect(click(setup.app, loadMore.x + loadMore.width / 2, loadMore.y + loadMore.height / 2)).toBe(true);
+    const expectedSearches = height === 320 ? 3 : 2;
+    const expectedRenders = height === 320 ? 8 : 6;
+    await vi.waitFor(() => expect(setup.client.search).toHaveBeenCalledTimes(expectedSearches));
+    await vi.waitFor(() => expect(setup.harness.requestRender).toHaveBeenCalledTimes(expectedRenders));
+    expect(setup.client.search).toHaveBeenLastCalledWith('demo track', expect.objectContaining({ offset: height === 320 ? 16 : 8 }));
+    expect(setup.client.play).not.toHaveBeenCalled();
+
+    setup.app.render(setup.harness.ctx, 320, height, 0);
+    expect(click(setup.app, 100, 300)).toBe(false);
+    expect(setup.client.play).not.toHaveBeenCalled();
+  });
+
+  it.each([[389, false], [390, true]] as const)('registers a row action only when its full rect is clipped in at height %i', async (height, clickable) => {
+    const setup = await connectedSpotify();
+    setup.client.search.mockResolvedValueOnce({ tracks: [trackFixture()], total: 20, offset: 0, limit: 8, hasMore: true });
+    await runCanvasSearch(setup, 320, height);
+    setup.buttons.mockClear();
+    setup.app.render(setup.harness.ctx, 320, height, 0);
+    const rowButtons = recordedButtons(setup.buttons).filter((button) => (button.label === 'Play' || button.label === 'Playing') && button.y > 200);
+    expect(rowButtons).toHaveLength(clickable ? 1 : 0);
+    expectButtonLayout(recordedButtons(setup.buttons), 320, height);
+    expect(click(setup.app, 320 - 82, 302)).toBe(clickable);
+    if (clickable) {
+      await vi.waitFor(() => expect(setup.client.play).toHaveBeenCalledWith({ uris: ['spotify:track:track1'] }, expect.any(AbortSignal)));
+    } else {
+      expect(setup.client.play).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([320, 360, 400, 446, 448])('keeps disconnected Connect text and CTA separated at height %i', async (height) => {
+    const setup = disconnectedSpotify();
+    setup.app.render(setup.harness.ctx, 320, height, 0);
+    const buttons = recordedButtons(setup.buttons);
+    expectButtonLayout(buttons, 320, height);
+    const cta = buttons.filter((button) => button.label === 'Connect Spotify').find((button) => button.y > 100)!;
+    const textLines = (setup.harness.ctx.fillText as Mock).mock.calls
+      .filter(([text, x, y]) => x === 160 && y >= 138 && text !== 'Connect Spotify');
+    expect(textLines.length).toBeGreaterThan(0);
+    expect(Math.max(...textLines.map(([, , y]) => y))).toBeLessThan(cta.y);
+    expect(click(setup.app, cta.x + cta.width / 2, cta.y + cta.height / 2)).toBe(true);
+    expect(setup.harness.requestText).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the clamped VR warning above the disconnected CTA at height 320', () => {
+    const setup = disconnectedSpotify(true);
+    setup.app.render(setup.harness.ctx, 320, 320, 0);
+    const buttons = recordedButtons(setup.buttons);
+    expectButtonLayout(buttons, 320, 320);
+    const cta = buttons.filter((button) => button.label === 'Connect Spotify').find((button) => button.y > 100)!;
+    const warning = (setup.harness.ctx.fillText as Mock).mock.calls.find(([text]) => String(text).startsWith('No authorization redirect'));
+    expect(warning).toBeDefined();
+    expect(warning?.[2]).toBeLessThan(cta.y);
+    expect(click(setup.app, cta.x + cta.width / 2, cta.y + cta.height / 2)).toBe(true);
+    expect(setup.harness.requestText).not.toHaveBeenCalled();
+  });
+
+  it.each([320, 360, 400, 446, 448])('flows multiline failure Retry below measured text at height %i', async (height) => {
+    const setup = await connectedSpotify();
+    const failure = 'The Spotify request failed after a network interruption while refreshing playback. Check the connection and try again.';
+    setup.client.getPlaybackState.mockRejectedValueOnce(new SpotifyError('network', failure));
+    setup.app.render(setup.harness.ctx, 320, 320, 0);
+    const refresh = requireButton(recordedButtons(setup.buttons), 'Refresh');
+    expect(click(setup.app, refresh.x + refresh.width / 2, refresh.y + refresh.height / 2)).toBe(true);
+    await vi.waitFor(() => expect(setup.client.getPlaybackState).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(setup.harness.requestRender).toHaveBeenCalledTimes(5));
+
+    setup.buttons.mockClear();
+    setup.app.render(setup.harness.ctx, 320, height, 0);
+    const buttons = recordedButtons(setup.buttons);
+    expectButtonLayout(buttons, 320, height);
+    const retry = requireButton(buttons, 'Retry');
+    const failureLines = (setup.harness.ctx.fillText as Mock).mock.calls
+      .filter(([, x, y]) => x === 32 && y >= 138);
+    expect(failureLines.length).toBeGreaterThan(1);
+    expect(Math.max(...failureLines.map(([, , y]) => y))).toBeLessThan(retry.y);
+    expect(click(setup.app, retry.x + retry.width / 2, retry.y + retry.height / 2)).toBe(true);
+    await vi.waitFor(() => expect(setup.client.getPlaybackState).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(setup.harness.requestRender).toHaveBeenCalledTimes(7));
+  });
+
   it('renders directly in Canvas, searches, plays a result, and disconnects memory tokens', async () => {
     const fetchMock = vi.fn<typeof fetch>();
     const { auth } = await authorize(fetchMock);
@@ -542,7 +773,7 @@ describe('Spotify Canvas UI action mapping', () => {
     expect(redirect).not.toHaveBeenCalled();
     expect(harness.requestText).not.toHaveBeenCalled();
     expect(storage.setItem).not.toHaveBeenCalled();
-    expect((harness.ctx.fillText as Mock).mock.calls.some(([text]) => String(text).includes('cannot redirect out of stereo VR'))).toBe(true);
+    expect((harness.ctx.fillText as Mock).mock.calls.some(([text]) => String(text).includes('No authorization redirect is opened from stereo VR'))).toBe(true);
   });
 
   it('shows an honest no-device state and does not fake a play action', async () => {

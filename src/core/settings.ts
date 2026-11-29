@@ -1,4 +1,5 @@
 import { DEFAULT_SETTINGS, type AppSettings, type CameraRotation, type EnvironmentId, type HandColorId, type InterfacePaletteId, type KeyboardLayout, type QualityMode, type SpatialMode, type TaskbarMode, type WindowPoseState } from '../types';
+import { restoreWindowState } from '../spatial/windowState';
 
 const SETTINGS_KEY = 'vision.settings.v1';
 const WINDOWS_KEY = 'vision.windows.v1';
@@ -10,6 +11,20 @@ const TASKBAR_MODES: TaskbarMode[] = ['follow', 'world'];
 const INTERFACE_PALETTES: InterfacePaletteId[] = ['glacier', 'lagoon', 'sunset', 'orchid', 'citrus', 'graphite'];
 const HAND_COLORS: HandColorId[] = ['beige', 'light', 'tan', 'brown', 'dark', 'porcelain'];
 const CAMERA_ROTATIONS: CameraRotation[] = [0, 90, 180, 270];
+const WINDOW_RECORD_KEYS = [
+  'id', 'appId', 'position', 'quaternion', 'size', 'rotation', 'schemaVersion',
+  'mode', 'positioningExplicit', 'minimized', 'maximized', 'restore', 'anchor',
+  'anchorKind', 'anchorSnapshot', 'anchorOffset', 'anchorConfidence',
+  'anchorObservedAt', 'anchorAvailable', 'pinned', 'z',
+] as const;
+
+function windowRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object') return null;
+  const candidate = value as Record<string, unknown>;
+  if (typeof candidate.id !== 'string' || !candidate.id || candidate.id.length > 128) return null;
+  if (typeof candidate.appId !== 'string' || !candidate.appId || candidate.appId.length > 128) return null;
+  return Object.fromEntries(WINDOW_RECORD_KEYS.flatMap((key) => candidate[key] === undefined ? [] : [[key, candidate[key]]]));
+}
 
 function environmentId(value: unknown): EnvironmentId {
   if (BUILTIN_ENVIRONMENTS.includes(value as EnvironmentId)) return value as EnvironmentId;
@@ -102,8 +117,17 @@ export function saveSettings(settings: AppSettings): boolean {
 
 export function loadWindowRecords(): unknown[] {
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(WINDOWS_KEY) ?? '[]');
-    return Array.isArray(value) ? value : [];
+    const stored = localStorage.getItem(WINDOWS_KEY);
+    if (!stored) return [];
+    const value: unknown = JSON.parse(stored);
+    if (!Array.isArray(value)) return [];
+    const records = value.slice(0, 64).map((record, index) => {
+      const restored = restoreWindowState(record, index);
+      return restored ? windowRecord(restored) : null;
+    }).filter((record): record is Record<string, unknown> => record !== null);
+    const safeValue = JSON.stringify(records);
+    if (safeValue !== stored) localStorage.setItem(WINDOWS_KEY, safeValue);
+    return records;
   } catch {
     return [];
   }
@@ -111,7 +135,11 @@ export function loadWindowRecords(): unknown[] {
 
 export function saveWindowRecords(windows: unknown[]): boolean {
   try {
-    localStorage.setItem(WINDOWS_KEY, JSON.stringify(windows));
+    const records = windows.slice(0, 64).map((record, index) => {
+      const restored = restoreWindowState(record, index);
+      return restored ? windowRecord(restored) : null;
+    }).filter((record): record is Record<string, unknown> => record !== null);
+    localStorage.setItem(WINDOWS_KEY, JSON.stringify(records));
     return true;
   } catch {
     return false;

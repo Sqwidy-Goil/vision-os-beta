@@ -28,7 +28,11 @@ class FakeAudio {
     this.emit('pause');
   });
 
-  removeAttribute = vi.fn();
+  removeAttribute = vi.fn((name: string) => {
+    if (name === 'src') this.src = '';
+  });
+
+  load = vi.fn();
 
   addEventListener(type: string, listener: () => void): void {
     const listeners = this.listeners.get(type) ?? new Set();
@@ -111,14 +115,14 @@ describe('bundled chill music', () => {
     expect(audio.src).toMatch(/\/music\/Evening\.mp3$/);
 
     app.render(harness.ctx, 800, 500, 0);
-    expect(app.pointer?.(308, 462, {} as PointerEvent)).toBe(true);
+    expect(app.pointer?.(308, 462, { type: 'pointerup' } as PointerEvent)).toBe(true);
     expect(audio.src).toMatch(/\/music\/Late-Night-Radio\.mp3$/);
     app.render(harness.ctx, 800, 500, 0);
-    expect(app.pointer?.(260, 462, {} as PointerEvent)).toBe(true);
+    expect(app.pointer?.(260, 462, { type: 'pointerup' } as PointerEvent)).toBe(true);
     expect(audio.src).toMatch(/\/music\/Evening\.mp3$/);
 
     app.render(harness.ctx, 800, 500, 0);
-    expect(app.pointer?.(184, 462, {} as PointerEvent)).toBe(true);
+    expect(app.pointer?.(184, 462, { type: 'pointerup' } as PointerEvent)).toBe(true);
     const playsAfterPause = audio.play.mock.calls.length;
     app.resume?.();
     expect(audio.play).toHaveBeenCalledTimes(playsAfterPause);
@@ -147,7 +151,7 @@ describe('bundled chill music', () => {
 
     audio.playError = null;
     app.render(harness.ctx, 800, 500, 0);
-    expect(app.pointer?.(184, 462, {} as PointerEvent)).toBe(true);
+    expect(app.pointer?.(184, 462, { type: 'pointerup' } as PointerEvent)).toBe(true);
     await vi.waitFor(() => expect(audio.play).toHaveBeenCalledTimes(2));
     expect(audio.paused).toBe(false);
     app.resume?.();
@@ -169,7 +173,7 @@ describe('bundled chill music', () => {
     });
 
     app.render(harness.ctx, 800, 500, 0);
-    expect(app.pointer?.(643, 462, {} as PointerEvent)).toBe(true);
+    expect(app.pointer?.(643, 462, { type: 'pointerup' } as PointerEvent)).toBe(true);
     const credits = harness.requestText.mock.calls[0][0].value;
     expect(credits).toContain('Kevin MacLeod');
     expect(credits).toContain('Morning');
