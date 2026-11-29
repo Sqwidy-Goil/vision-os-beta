@@ -472,7 +472,7 @@ export class SpatialTaskbar {
     context.textAlign = 'right';
     context.fillStyle = 'rgba(255,255,255,0.56)';
     context.font = '600 16px -apple-system, BlinkMacSystemFont, sans-serif';
-    const sectionTitle = this.section === 'apps' ? 'APPLICATIONS' : this.section === 'controls' ? 'SPATIAL CONTROLS' : 'PINCH TO SELECT • GAZE + DWELL';
+    const sectionTitle = this.section === 'apps' ? 'APPLICATIONS' : this.section === 'controls' ? 'SPATIAL CONTROLS' : 'PINCH TO SELECT • HANDS ONLY';
     const modeTitle = this.mode === 'world' ? 'WORLD ANCHOR' : 'FOLLOW';
     context.fillText(`${sectionTitle} • ${modeTitle}`, TASKBAR_CANVAS_WIDTH - 32, 36);
     context.textAlign = 'left';

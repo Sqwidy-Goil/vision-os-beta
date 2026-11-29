@@ -63,6 +63,20 @@ describe('settings validation', () => {
     expect(sanitizeSettings({ handColor: 'blue' }).handColor).toBe('beige');
   });
 
+  it('migrates the old default VR profile to Google Cardboard v1', () => {
+    expect(DEFAULT_SETTINGS.ipd).toBe(60);
+    expect(DEFAULT_SETTINGS.distortion).toBeCloseTo(0.441);
+    expect(sanitizeSettings({ ipd: 64, fov: 70, distortion: 0.08 })).toMatchObject({
+      ipd: 60,
+      fov: 70,
+      distortion: 0.441,
+    });
+    expect(sanitizeSettings({ ipd: 64, fov: 70, distortion: 0.2, vrDistance: 8 })).toMatchObject({
+      ipd: 64,
+      vrDistance: 8,
+    });
+  });
+
   it('accepts only known camera frame rotations', () => {
     for (const cameraRotation of [0, 90, 180, 270] as const) {
       expect(sanitizeSettings({ cameraRotation }).cameraRotation).toBe(cameraRotation);

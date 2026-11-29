@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { PerspectiveCamera, Raycaster, Vector2 } from 'three';
 import { viewportPointToNdc } from '../src/core/cameraPresentation';
-import { eyeCameraPositions, undoLensDistortion } from '../src/spatial/stereo';
+import { CARDBOARD_PROFILE, eyeCameraPositions, undoLensDistortion } from '../src/spatial/stereo';
 
 describe('stereo eye cameras', () => {
   it('creates distinct symmetric camera positions from IPD', () => {
-    const [left, right] = eyeCameraPositions(64);
-    expect(left).toBeCloseTo(-0.032);
-    expect(right).toBeCloseTo(0.032);
+    const [left, right] = eyeCameraPositions(CARDBOARD_PROFILE.ipdMillimeters);
+    expect(left).toBeCloseTo(-0.03);
+    expect(right).toBeCloseTo(0.03);
     expect(left).not.toBe(right);
   });
 
@@ -36,13 +36,19 @@ describe('stereo eye cameras', () => {
     expect(viewportPointToNdc({ x: 10, y: 10 }, { width: 0, height: 844 })).toBeNull();
   });
 
+  it('uses the Google Cardboard v1 lens profile', () => {
+    expect(CARDBOARD_PROFILE.ipdMillimeters).toBe(60);
+    expect(CARDBOARD_PROFILE.distortion).toBeCloseTo(0.441);
+    expect(CARDBOARD_PROFILE.distortion * CARDBOARD_PROFILE.quarticRatio).toBeCloseTo(0.156);
+  });
+
   it('inverts lens distortion for centered and off-center pointer rays', () => {
-    for (const distortion of [0, 0.08, 0.3]) {
+    for (const distortion of [0, 0.08, CARDBOARD_PROFILE.distortion, 0.6]) {
       for (const [u, v] of [[0.5, 0.5], [0.7, 0.35], [0.2, 0.8], [0.99, 0.99]]) {
         const px = u * 2 - 1;
         const py = v * 2 - 1;
         const radius = px * px + py * py;
-        const scale = 1 + distortion * radius + distortion * 0.35 * radius * radius;
+        const scale = 1 + distortion * radius + distortion * CARDBOARD_PROFILE.quarticRatio * radius * radius;
         const distorted = { u: (px * scale * 0.5) + 0.5, v: (py * scale * 0.5) + 0.5 };
         const corrected = undoLensDistortion(distorted.u, distorted.v, distortion);
         expect(corrected.u).toBeCloseTo(u, 4);

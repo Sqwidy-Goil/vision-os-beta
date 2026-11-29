@@ -166,7 +166,8 @@ export class HandTracker {
       return true;
     } catch (error) {
       if (this.loading === loading) this.loading = null;
-      this.onStatus(`Hand tracking could not start: ${error instanceof Error ? error.message : 'model unavailable'}. Other controls remain available.`, true);
+      if (generation !== this.generation || this.disposed) return false;
+      this.onStatus(`Hand tracking could not start: ${error instanceof Error ? error.message : 'model unavailable'}. Hand navigation is unavailable.`, true);
       return false;
     }
   }

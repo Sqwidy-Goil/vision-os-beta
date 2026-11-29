@@ -6,13 +6,15 @@ class VideoStub {
   playsInline = false;
   muted = false;
   autoplay = false;
+  paused = false;
   readyState = 0;
   srcObject: MediaStream | null = null;
-  play = vi.fn(async () => { this.readyState = 4; });
+  play = vi.fn(async () => { this.paused = false; this.readyState = 4; });
+  addEventListener = vi.fn();
   setAttribute = vi.fn();
 }
 
-function createStream(facingMode = 'environment') {
+function createStream(facingMode: string | null = 'environment') {
   const track = {
     stop: vi.fn(),
     addEventListener: vi.fn(),
@@ -107,6 +109,43 @@ describe('RearCamera leases', () => {
     expect(statuses.at(-1)).toBe('Camera off.');
   });
 
+  it('does not let an old lease release a newer acquisition with the same owner', async () => {
+    const first = createStream();
+    const second = createStream();
+    getUserMedia.mockResolvedValueOnce(first.stream).mockResolvedValueOnce(second.stream);
+    const camera = new RearCamera(vi.fn());
+
+    const oldLease = await camera.acquire('hands');
+    camera.release('hands');
+    const currentLease = await camera.acquire('hands');
+    oldLease.release();
+
+    expect(first.track.stop).toHaveBeenCalledTimes(1);
+    expect(second.track.stop).not.toHaveBeenCalled();
+    expect(camera.active).toBe(true);
+    expect(video.srcObject).toBe(second.stream);
+    currentLease.release();
+  });
+
+  it('resumes a paused video without dropping the active stream', async () => {
+    const { stream, track } = createStream();
+    getUserMedia.mockResolvedValue(stream);
+    const onStatus = vi.fn();
+    const camera = new RearCamera(onStatus);
+    const lease = await camera.acquire('environment');
+    const pause = video.addEventListener.mock.calls.find(([event]) => event === 'pause')?.[1] as () => void;
+
+    video.paused = true;
+    pause();
+    await Promise.resolve();
+
+    expect(video.play).toHaveBeenCalledTimes(2);
+    expect(track.stop).not.toHaveBeenCalled();
+    expect(camera.active).toBe(true);
+    expect(onStatus).not.toHaveBeenCalledWith(expect.stringContaining('playback is paused'), true);
+    lease.release();
+  });
+
   it('keeps start and stop compatible without taking another owner stream', async () => {
     const { stream, track } = createStream();
     getUserMedia.mockResolvedValue(stream);
@@ -177,6 +216,21 @@ describe('RearCamera leases', () => {
       'Only the front camera was returned. VISI0N OS did not switch silently.',
       true,
     );
+  });
+
+  it('keeps an unknown-facing stream with an honest status instead of claiming a verified rear camera', async () => {
+    const { stream, track } = createStream(null);
+    getUserMedia.mockResolvedValue(stream);
+    const onStatus = vi.fn();
+    const camera = new RearCamera(onStatus);
+
+    const lease = await camera.acquire('environment');
+
+    expect(camera.active).toBe(true);
+    expect(camera.facingMode).toBe('unknown');
+    expect(onStatus).toHaveBeenCalledWith(expect.stringContaining('did not report the selected camera'));
+    lease.release();
+    expect(track.stop).toHaveBeenCalledTimes(1);
   });
 
   it('requests the front camera explicitly for in-headset hand tracking', async () => {

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Quaternion, Scene, Vector3, type WebGLRenderer } from 'three';
 import { CAMERA_BACKGROUND_FRAGMENT } from '../src/spatial/scene';
-import { STEREO_FRAGMENT_SHADER, StereoRenderer } from '../src/spatial/stereo';
+import { CARDBOARD_PROFILE, STEREO_FRAGMENT_SHADER, StereoRenderer } from '../src/spatial/stereo';
 
 describe('VR presentation shaders', () => {
   it('fills each eye with a centered cover crop instead of letterboxing the camera', () => {
@@ -18,7 +18,26 @@ describe('VR presentation shaders', () => {
     expect(STEREO_FRAGMENT_SHADER).not.toContain('p *= 1.0 + distortion');
   });
 
-  it('renders the hand overlay monoscopically into both eyes', () => {
+  it('exposes one effective distortion value for shaders and ray picking', () => {
+    const renderer = {
+      autoClear: true,
+      setScissorTest: vi.fn(),
+      setRenderTarget: vi.fn(),
+      setViewport: vi.fn(),
+      clear: vi.fn(),
+      clearDepth: vi.fn(),
+      render: vi.fn(),
+    } as unknown as WebGLRenderer;
+    const stereo = new StereoRenderer(renderer);
+    expect(stereo.effectiveDistortion).toBe(CARDBOARD_PROFILE.distortion);
+    stereo.setSettings(60, 70, -1);
+    expect(stereo.effectiveDistortion).toBe(0);
+    stereo.setSettings(60, 70, Number.NaN);
+    expect(stereo.effectiveDistortion).toBe(0);
+    stereo.dispose();
+  });
+
+  it('renders the hand overlay through each eye camera', () => {
     const render = vi.fn();
     const renderer = {
       autoClear: true,
@@ -39,7 +58,7 @@ describe('VR presentation shaders', () => {
     const overlayCalls = render.mock.calls.filter(([renderedScene]) => renderedScene === overlay);
     expect(overlayCalls).toHaveLength(2);
     expect(overlayCalls[0][1]).toBe(stereo.leftCamera);
-    expect(overlayCalls[1][1]).toBe(stereo.leftCamera);
+    expect(overlayCalls[1][1]).toBe(stereo.rightCamera);
     expect(render.mock.calls.filter(([renderedScene]) => renderedScene === scene).map(([, camera]) => camera)).toEqual([
       stereo.leftCamera,
       stereo.rightCamera,

@@ -75,9 +75,9 @@ The project validator parses the OpenStep project, checks references and source 
 - `src/spatial/taskbar.ts` owns the compact curved taskbar, Follow/World Anchored modes, recovery, paging, the single focused-window mode cycle and central application/command routing.
 - `src/input/keyboardManager.ts` and `src/input/spatialKeyboard.ts` own the single active text target and curved AZERTY/QWERTY keyboard, direct numeric page and World/Head/Individual header control; `src/spatial/spatialInput.ts` is reserved for information/confirmation modals.
 - `src/core/uiSound.ts` owns the singleton Web Audio feedback engine and persistent settings; `src/core/deviceCapabilities.ts` reports secure-context/Bluetooth/Gamepad capability without inventing Wi-Fi permissions.
-- `src/input/gamepad.ts` polls the first standard gamepad with radial deadzones, pressed-edge detection, direction repeat and disconnect reset. `src/spatial/scene.ts` routes it through existing DOM focus and spatial cursor/activation paths.
-- `src/spatial/stereo.ts` renders the shared scene through two eye cameras, composites lens-corrected left/right views and inverses lens distortion for input rays.
-- `src/core/` contains rear-camera leases, motion, local-storage, settings, custom-panorama, OpenAI and companion transport services.
+- `src/input/gamepad.ts` polls the first standard gamepad with radial deadzones, pressed-edge detection, direction repeat and disconnect reset. `src/spatial/scene.ts` routes it through existing DOM focus and activation paths outside VR; only Back is accepted in VR to dismiss an open spatial prompt.
+- `src/spatial/stereo.ts` renders the shared scene and stereoscopic hands through two eye cameras, composites Cardboard-profile lens-corrected left/right views and shares inverse lens distortion between pointer rays and the spatial keyboard.
+- `src/core/` contains generation-safe front/rear camera leases, live-video passthrough and playback recovery, landscape motion calibration, local-storage, settings, custom-panorama, OpenAI and companion transport services.
 - `src/applications/` contains the built-in spatial applications and the registry shared by the DOM launcher and VR taskbar. `docs/spatial-application-api.md` documents the reusable app contract.
 - `src/services/scanner.ts` implements feature detection, patch tracking and estimated point generation.
 - `src/tracking/handTracking.ts` lazily loads MediaPipe Tasks Vision with GPU/CPU fallback and exposes real two-hand landmarks/pinch distances.
@@ -95,10 +95,10 @@ The project validator parses the OpenStep project, checks references and source 
 
 1. **Foundation** — TypeScript/Vite architecture, landscape shell, neutral Liquid Glass styling and responsive controls.
 2. **Spatial engine** — shared 3D scene, textured 6DOF windows, coordinate-frame-safe positioning, persistent anchors/follow offsets and window interaction guards.
-3. **Cardboard VR** — dual eye cameras, stereo compositing, IPD/FOV/distance/distortion controls and configurable gaze dwell.
-4. **Motion and interaction** — iOS permission flow, calibration, smoothing, touch-look, content-originated multitouch resize and global hand controls.
-5. **Camera and tracking** — environment-facing camera preference, explicit front-camera rejection, two-hand MediaPipe landmarks, pinch hysteresis, one-hand manipulation and two-hand resize.
-6. **Environments** — Venice/Loft 360 panoramas, mirrored camera passthrough, a Gallery 360 file-picker card and validated local 360 imports, with gesture rotation and surround arrangement.
+3. **Cardboard VR** — dual eye cameras, stereo compositing, Google Cardboard v1 defaults (60 mm IPD, 70° FOV, 0.441 distortion with quartic ratio 0.156/0.441), adjustable geometry and hand-only navigation.
+4. **Motion and interaction** — landscape screen-axis calibration, iOS orientation/gyroscope permission requests inside the entry gesture, smoothing, touch-look outside VR and global hand controls.
+5. **Camera and tracking** — shared live rear-camera leases for VR passthrough and rear hand fallback, explicit front-camera hand acquisition where available, wrong-facing-mode rejection, playback recovery, two-hand MediaPipe landmarks, pinch hysteresis, one-hand manipulation and two-hand resize.
+6. **Environments** — Venice/Loft 360 panoramas, unmirrored camera passthrough, a Gallery 360 file-picker card and validated local 360 imports, with gesture rotation and surround arrangement.
 7. **Scanning** — grayscale feature detection, patch tracking, estimated point clouds, IndexedDB save/reload.
 8. **Applications** — central registry for Browser, YouTube, Photos, Video, Camera, Music, Scanner, Files, Notes, Spotify, Memory, Echo, Reflex, AI, LiDAR, Settings, Environments and Windows, with lifecycle and nonsecret state serialization.
 9. **PWA/offline** — manifest, service worker, offline fallback and installation instructions.
@@ -119,7 +119,7 @@ The project validator parses the OpenStep project, checks references and source 
 - Manifest PNG icons load, the service worker controls the page and an offline reload restores the cached shell and saved windows.
 - Physical iPhone 16e Safari/Cardboard QA, real MediaPipe hand/pose inference and the remote GitHub Actions Pages run remain outstanding.
 
-### VR expansion verification — 2026-11-27
+### VR expansion verification — 2026-11-27 (historical)
 
 - `.tools/vr-expansion-check.mjs` passes 68/68 checks in a fresh isolated Chrome context at 874×430, with no uncaught runtime errors or warnings.
 - The in-scene taskbar stays inside the eye viewport; stereo cameras retain 64 mm separation and produce distinct left/right images. All 13 applications launch, paging keeps the Taskbar return control visible, gaze opens AI once, and hand input takes precedence over gaze.
@@ -162,11 +162,26 @@ The project validator parses the OpenStep project, checks references and source 
 - The Pages workflow builds with `/vision-os-beta/`, matching the target repository URL rather than the uppercase local development path.
 - `.tools/spatial-os-gamepad-keyboard.png`, `.tools/spatial-os-gamepad-guide.png` and `.tools/spatial-os-device-settings.png` were inspected. These checks use browser fixtures and do not claim physical Bluetooth controller compatibility, real MediaPipe inference or native hardware validation.
 
+### Live-camera, Cardboard and hand-only VR repair — 2026-11-29
+
+- Camera leases are generation- and owner-specific. VR acquires rear passthrough before releasing an existing hand lease, so hand startup no longer stops and restarts the rear stream. A front-camera failure falls back to rear-camera hand tracking without replacing live passthrough with a snapshot.
+- Camera pause/waiting/stall/visibility events attempt playback recovery. Unexpected track termination clears the video, invalidates leases and reports the failure instead of leaving an apparently active frozen feed.
+- Orientation and gyroscope permission requests start synchronously from the VR entry gesture. The landscape screen-axis transform, automatic forward calibration and manual recalibration drive the stereo view; VR restores the previous motion state on exit.
+- Google Cardboard v1 defaults are 60 mm IPD, 70° FOV and 0.441 distortion with quartic ratio `0.156 / 0.441`. The exact old `64 mm / 0.08` profile migrates to these defaults while customized profiles are preserved.
+- Stereo hands render through separate left/right eye cameras. Hand rays use undistorted eye viewport coordinates, while physical pointer rays outside VR retain inverse lens correction. Keyboard fitting uses the same effective distortion and remains finite through the supported 0.6 maximum.
+- VR navigation is hand-only. Touch, mouse, gaze, physical-keyboard and controller navigation are removed; controller Back can still dismiss an open spatial prompt. Stale gaze reticles, labels and web documentation were removed.
+- Three consecutive final `npm run verify` cycles each pass ESLint, TypeScript, all 322 Vitest tests across 38 files and the production Vite build.
+- Three fresh `.tools/hand-gesture-check.mjs` Chrome runs each pass 27/27 checks: live advancing rear video, single-camera contention/rear hand fallback, orientation/gyroscope permission, landscape rotation, taskbar and stereo hands, blocked touch/mouse/controller/keyboard/gaze navigation, controller Back dismissing only an open VR prompt, hand drag/resize/two-hand resize, keyboard input, palette persistence and clean exit. They report no runtime errors or warnings.
+- `.tools/production-vr-smoke.mjs` passes in all three cycles against the production build: local model/WASM only, no remote MediaPipe assets, live rear video, one simulated front-camera contention fallback, one orientation and one gyroscope permission request, and clean exit with no failed requests or runtime errors.
+- `.tools/hand-gesture-mono.png`, `.tools/hand-gesture-vr.png`, `.tools/hand-keyboard-debug.png`, `.tools/hand-color-settings-vr.png` and `.tools/production-vr.png` were inspected. These Chrome fixtures verify orchestration and rendering only; real iPhone inference, camera arbitration, gyroscope behavior, Cardboard lens fit and performance remain physical-device acceptance items.
+
 ## Known limitations
 
 - Browser Camera mode is relative-scale and never claims metric clearance. Full metric data requires the optional native LiDAR companion; gyroscope-only Economy mode cannot provide permanent positional tracking. Browser Camera mode does not implement semantic segmentation or furniture/object recognition; its objects are unlabeled geometric clusters. Semantic capability is reported only for genuinely labeled companion objects, and the current native companion does not generate those labels.
-- Hand tracking model/WASM assets are fetched from MediaPipe/CDN hosts on first use and may be blocked offline or by network policy.
-- Global hand input tracks two hands but cannot synthesize trusted keyboard input or reach inside cross-origin iframes; the on-screen keyboard and touch remain available for those cases.
+- The hand model/WASM assets are bundled under `public/models/` and loaded locally; first use does not depend on MediaPipe CDN hosts. Offline reuse still requires a successful initial load/cache.
+- Global hand input tracks two hands but cannot synthesize trusted keyboard input or reach inside cross-origin iframes; the on-screen keyboard and touch remain available outside VR for those cases.
+- VR is hand-only: touch, mouse, gaze, physical-keyboard and gamepad navigation are disabled. If hand tracking is unavailable, rear passthrough and the VR scene remain available with an explicit status rather than enabling another navigation mode.
+- Front/rear camera sharing, gyroscope response, Cardboard lens alignment and real MediaPipe inference remain device-dependent until tested in physical iPhone Safari landscape.
 - Browser iframe support depends on each site's headers. Cross-origin iframe pixels are not captured into the stereo WebGL scene; the DOM iframe is hidden in VR and the spatial Browser presents status/external-open controls.
 - YouTube Data API search is real, but automated local checks mock network responses. IFrame Player API playback is genuine and monoscopic; video pixels are not rendered in stereo VR. Recommendations and Browser tabs are not implemented.
 - The YouTube key is explicitly persisted in browser localStorage and cannot be secret from someone with access to that profile. The OpenAI key remains in memory only.
@@ -181,10 +196,11 @@ The project validator parses the OpenStep project, checks references and source 
 - [ ] iPhone 16e landscape layout and safe-area insets.
 - [ ] Add to Home Screen launch and standalone behavior.
 - [ ] Rear-camera permission and actual environment-facing selection.
-- [ ] Motion permission, calibration and 360-degree response.
+- [ ] Motion and gyroscope permission from the VR entry gesture, landscape calibration, 360-degree response and recentering without replacing the rear stream.
+- [ ] Live rear passthrough before, during and after VR hand startup, including the single-camera rear fallback and explicit wrong-facing-mode refusal.
 - [ ] Window drag/resize/rotate/depth and state restoration.
-- [ ] Left/right perspective difference, Cardboard lens alignment and in-scene taskbar readability.
-- [ ] Taskbar gaze/pinch selection, menus, paging and application launching in standalone VR.
+- [ ] Left/right perspective difference, 60 mm Cardboard defaults, lens alignment and in-scene taskbar readability.
+- [ ] Hand-only taskbar pinch selection, menus, paging and application launching; verify touch, mouse, gaze, keyboard and controller navigation remain disabled in VR.
 - [ ] Offline reload after the app shell has been cached.
 - [ ] Local media import/playback/deletion and scan save/reload.
 - [ ] Hand tracking model load, two-hand landmarks, pinch/dwell activation, one-hand window drag/resize, two-hand resize and clean camera/tracker shutdown.

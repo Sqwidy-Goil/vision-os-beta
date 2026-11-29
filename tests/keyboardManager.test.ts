@@ -853,7 +853,7 @@ describe('curved geometry, UV hit testing, and glass press feedback', () => {
     const { manager } = setupManager();
     manager.open({ title: 'Fit', value: '', submitLabel: 'Done' });
     const scales: number[] = [];
-    for (const [fov, aspect, distortion] of [[50, 0.5, 0.3], [70, 1.016, 0.08], [100, 1.6, 0.08]]) {
+    for (const [fov, aspect, distortion] of [[50, 0.5, 0.3], [70, 1.016, 0.08], [100, 1.6, 0.08], [70, 1.016, 0.441], [70, 1.016, 0.6]]) {
       manager.keyboard.reposition();
       const camera = new PerspectiveCamera(fov, aspect, 0.05, 10);
       manager.update(new Vector3(), new Quaternion(), 0.016, true, fov, aspect, distortion);
@@ -868,7 +868,7 @@ describe('curved geometry, UV hit testing, and glass press feedback', () => {
         if (!point) continue;
         point.project(camera);
         const radiusSquared = point.x * point.x + point.y * point.y;
-        const lensScale = 1 + distortion * radiusSquared + distortion * 0.35 * radiusSquared * radiusSquared;
+        const lensScale = 1 + distortion * radiusSquared + distortion * (0.156 / 0.441) * radiusSquared * radiusSquared;
         expect(Math.abs(point.x) * lensScale, `horizontal ${name} ${fov}/${aspect}`).toBeLessThanOrEqual(0.97);
         expect(Math.abs(point.y) * lensScale, `vertical ${name} ${fov}/${aspect}`).toBeLessThanOrEqual(0.97);
       }
@@ -877,6 +877,9 @@ describe('curved geometry, UV hit testing, and glass press feedback', () => {
     expect(scales[0]).toBeLessThan(scales[1]);
     expect(scales[1]).toBeLessThanOrEqual(scales[2]);
     expect(scales[2]).toBeLessThanOrEqual(1);
+    expect(scales[3]).toBeGreaterThan(0);
+    expect(scales[4]).toBeGreaterThan(0);
+    expect(scales.every((scale) => Number.isFinite(scale))).toBe(true);
     manager.close(false);
   });
 

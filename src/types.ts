@@ -230,10 +230,10 @@ export interface ApplicationDefinition {
 export const DEFAULT_SETTINGS: AppSettings = {
   motionSensitivity: 1,
   quality: 'auto',
-  ipd: 64,
+  ipd: 60,
   vrDistance: 6,
   fov: 70,
-  distortion: 0.08,
+  distortion: 0.441,
   environment: 'loft',
   headLockDefault: false,
   glassTransparency: 0.78,

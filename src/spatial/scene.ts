@@ -33,7 +33,7 @@ import {
   WebGLRenderer,
 } from 'three';
 import type { CameraSource, RearCamera } from '../core/camera';
-import { calculateCameraPresentation, orientCameraDimensions } from '../core/cameraPresentation';
+import { calculateCameraPresentation, orientCameraDimensions, viewportPointToNdc } from '../core/cameraPresentation';
 import { drawCameraFrame } from '../core/cameraFrame';
 import { getInterfacePalette } from '../core/theme';
 import { uiSound } from '../core/uiSound';
@@ -79,12 +79,6 @@ type HandVisualFrame = {
   hands: HandVisualObservation[];
   arms: HandVisualPoint[];
 };
-
-type GazeTarget =
-  | { kind: 'input'; key: string; action: () => void }
-  | { kind: 'taskbar'; key: string; action: () => void }
-  | { kind: 'window'; window: SpatialWindow; region: WindowHitRegion }
-  | { kind: 'keyboard'; key: string; action: () => void };
 
 interface DragState {
   pointerId: number;
@@ -171,7 +165,6 @@ export interface SpatialSceneOptions {
   setSpatialMode: (mode: AppSettings['spatialMode']) => Promise<void>;
   onSpatialFrame: (frame: SpatialFrame) => void;
   onWindowsChanged: (windows: WindowState[]) => void;
-  onGazeProgress: (progress: number, active: boolean) => void;
   onHandFrame: (frame: HandVisualFrame | null) => void;
   activateDomElement: (x: number, y: number) => boolean;
   gamepadDomInput?: (control: GamepadControl) => boolean;
@@ -239,7 +232,6 @@ export class SpatialScene {
   private handLookDrag: { x: number; y: number; yaw: number; pitch: number } | null = null;
   private readonly handOverlayScene = new Scene();
   private readonly raycaster = new Raycaster();
-  private readonly gazeRaycaster = new Raycaster();
   private readonly pointerNdc = new Vector2();
   private readonly pointerNdcRight = new Vector2();
   private readonly pointers = new Map<number, Vector2>();
@@ -286,7 +278,6 @@ export class SpatialScene {
   private lastHandObservationAt = 0;
   private handVisualFrame: HandVisualFrame | null = null;
   private lookPointer: { id: number; x: number; y: number; yaw: number; pitch: number } | null = null;
-  private vrPointer: { id: number; x: number; y: number } | null = null;
   private readonly gamepad = new GamepadMapper(() => {
     if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return [];
     try {
@@ -295,8 +286,6 @@ export class SpatialScene {
       return [];
     }
   });
-  private readonly gamepadCursor = new Vector2();
-  private gamepadCursorReady = false;
   private gamepadEngaged = false;
   private yaw = 0;
   private pitch = 0;
@@ -307,10 +296,7 @@ export class SpatialScene {
   private maxPixelRatio = 1;
   private fpsElapsed = 0;
   private fpsFrames = 0;
-  private gazeTargetKey = '';
   private hoveredWindow: SpatialWindow | null = null;
-  private gazeElapsed = 0;
-  private gazeFired = false;
   private settings: AppSettings;
   private currentEnvironment: EnvironmentId;
   private lastRuntimeError = 0;
@@ -565,7 +551,7 @@ export class SpatialScene {
     this.currentEnvironment = environment;
     this.settings.environment = environment;
     this.renderer.toneMapping = environment === 'camera' ? NoToneMapping : ACESFilmicToneMapping;
-    this.stereo.setSettings(this.settings.ipd, this.settings.fov, environment === 'camera' ? 0 : this.settings.distortion);
+    this.stereo.setSettings(this.settings.ipd, this.settings.fov, this.settings.distortion);
     this.buildEnvironment(environment);
     this.hooks.notify(`Environment changed to ${environment}.`);
   }
@@ -578,7 +564,7 @@ export class SpatialScene {
     uiSound.configure(settings);
     this.companionClient.setEnabled(settings.companionEnabled);
     this.motion.sensitivity = settings.motionSensitivity;
-    this.stereo.setSettings(settings.ipd, settings.fov, settings.environment === 'camera' ? 0 : settings.distortion);
+    this.stereo.setSettings(settings.ipd, settings.fov, settings.distortion);
     this.renderer.toneMapping = settings.environment === 'camera' ? NoToneMapping : ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = settings.environmentExposure;
     this.handInteractions.forEach((interaction) => interaction.configure({ dwellTime: settings.dwellTime, movementThreshold: 20 }));
@@ -607,19 +593,12 @@ export class SpatialScene {
   setVrActive(active: boolean): void {
     this.vrActive = active;
     this.gamepad.resetInput();
-    this.gamepadCursorReady = false;
     this.gamepadEngaged = false;
-    this.gazeElapsed = 0;
-    this.gazeFired = false;
-    this.resetGazeTarget();
-    this.hooks.onGazeProgress(0, false);
-    if (this.vrPointer && this.canvas.hasPointerCapture(this.vrPointer.id)) this.canvas.releasePointerCapture(this.vrPointer.id);
     this.finishHandDrag(false);
     this.endWindowDrag();
     this.contentPointer = null;
     this.lookPointer = null;
     this.pointers.clear();
-    this.vrPointer = null;
     this.handInteractions.forEach((interaction) => interaction.reset());
     this.primaryHandId = null;
     this.lastHandSequence = -1;
@@ -686,15 +665,15 @@ export class SpatialScene {
   }
 
   handlePhysicalKey(event: KeyboardEvent): boolean {
-    return this.hooks.keyboard.physicalKey(event) || (this.vrActive && this.spatialInput.physicalKey(event));
+    if (this.vrActive) return false;
+    return this.hooks.keyboard.physicalKey(event);
   }
 
   private updateGamepad(delta: number): void {
     const frame = this.gamepad.update(delta);
     if (frame.connectionChanged) {
       this.hooks.onGamepadsChanged?.(frame.gamepads);
-      this.gamepadCursorReady = false;
-      if (frame.gamepad) {
+        if (frame.gamepad) {
         uiSound.play('connect');
         const mappingNote = frame.gamepad.mapping === 'standard' ? '' : ' — non-standard mapping; automatic controls require a standard-mapping controller';
         this.hooks.notify(`Controller connected: ${frame.gamepad.id}${mappingNote}`);
@@ -702,6 +681,11 @@ export class SpatialScene {
     }
     this.gamepadEngaged = false;
     if (!frame.gamepad) return;
+    if (this.vrActive) {
+      const dismissPressed = frame.pressed.includes('b') || frame.pressed.includes('back');
+      if (dismissPressed && this.spatialInput.isOpen) this.hooks.gamepadCommand?.('back');
+      return;
+    }
     this.gamepadEngaged = frame.held.length > 0 || Math.abs(frame.moveX) + Math.abs(frame.moveY) + Math.abs(frame.lookX) + Math.abs(frame.lookY) > 0.01;
 
     const commands: Partial<Record<GamepadControl, GamepadCommand>> = {
@@ -735,33 +719,8 @@ export class SpatialScene {
       }
     }
 
-    if (!this.vrActive) {
-      if (!commandHandled && !windowNavigationHandled) {
-        for (const control of frame.pressed) this.hooks.gamepadDomInput?.(control);
-      }
-      return;
-    }
-
-    if (frame.lookX || frame.lookY) {
-      this.yaw -= frame.lookX * delta * 1.55;
-      this.pitch = MathUtils.clamp(this.pitch - frame.lookY * delta * 1.2, -1.25, 1.25);
-    }
-
-    const width = this.canvas.clientWidth || globalThis.innerWidth;
-    const height = this.canvas.clientHeight || globalThis.innerHeight;
-    if (!this.gamepadCursorReady) {
-      this.gamepadCursor.set(width / 4, height / 2);
-      this.gamepadCursorReady = true;
-    }
-    const horizontal = (frame.pressed.includes('right') ? 1 : 0) - (frame.pressed.includes('left') ? 1 : 0);
-    const vertical = (frame.pressed.includes('down') ? 1 : 0) - (frame.pressed.includes('up') ? 1 : 0);
-    this.gamepadCursor.x = MathUtils.clamp(this.gamepadCursor.x + frame.moveX * 680 * delta + horizontal * 28, 0, width);
-    this.gamepadCursor.y = MathUtils.clamp(this.gamepadCursor.y + frame.moveY * 680 * delta + vertical * 28, 0, height);
-    this.updateVrHandHover(this.gamepadCursor.x, this.gamepadCursor.y);
-    if (horizontal || vertical) uiSound.play('move');
-    if (frame.pressed.includes('a') && !commandHandled && !windowNavigationHandled) {
-      const event = new PointerEvent('pointerup', { clientX: this.gamepadCursor.x, clientY: this.gamepadCursor.y, pointerId: -3, pointerType: 'gamepad', bubbles: true });
-      this.activateSpatialAt(this.gamepadCursor.x, this.gamepadCursor.y, -3, event, true);
+    if (!commandHandled && !windowNavigationHandled) {
+      for (const control of frame.pressed) this.hooks.gamepadDomInput?.(control);
     }
   }
 
@@ -910,7 +869,7 @@ export class SpatialScene {
       'SCROLL: hold in long content and move your hand vertically.',
       'WORLD: use Follow or World Anchored taskbar controls; camera position is relative unless a calibrated companion is connected.',
       'KEYBOARD: French AZERTY is the default; select a real text field or open a scratch keyboard. Use the 123 key for direct digits and decimals.',
-      'GAMEPAD: left stick or D-pad moves the cursor, right stick looks, A selects, B goes back, X opens the keyboard, shoulders switch windows, triggers change depth.',
+      'HAND-ONLY VR: touch, mouse, keyboard shortcuts and controllers do not navigate the headset view.',
       'DEVICES: Web Bluetooth opens a chooser where supported. Wi-Fi scanning or joining cannot be authorized by a browser; pair controllers in system settings.',
       'LIMITS: websites and YouTube video pixels may block cross-origin embedding.',
       'PRIVACY: keys stay in this browser; camera frames and files stay on this device.',
@@ -1202,7 +1161,7 @@ export class SpatialScene {
         this.vrActive,
         this.vrActive ? this.settings.fov : this.camera.fov,
         this.vrActive ? this.stereo.leftCamera.aspect : this.camera.aspect,
-        this.currentEnvironment === 'camera' ? 0 : this.settings.distortion,
+        this.stereo.effectiveDistortion,
       );
       if (this.vrActive) {
         this.taskbar.render();
@@ -1238,7 +1197,6 @@ export class SpatialScene {
         : null;
       if (this.vrActive) {
         this.stereo.render(this.scene, this.camera.position, this.camera.quaternion, cameraBackground, this.handOverlayScene);
-        this.updateGaze(delta);
       } else {
         this.renderMainScene(cameraBackground);
       }
@@ -1364,84 +1322,6 @@ export class SpatialScene {
     }
   }
 
-  private updateGaze(delta: number): void {
-    if (this.gamepadEngaged) {
-      this.resetGazeTarget();
-      this.hooks.onGazeProgress(0, false);
-      return;
-    }
-    if (this.handVisualFrame) {
-      this.resetGazeTarget();
-      this.hooks.onGazeProgress(0, false);
-      return;
-    }
-    const target = this.gazeTargetAtCenter();
-    const key = target?.kind === 'window'
-      ? `window:${target.window.state.id}:${target.region.action}:${Math.floor((target.region.contentX ?? 0) / 16)}:${Math.floor((target.region.contentY ?? 0) / 16)}`
-      : target?.key;
-    if (!target || key !== this.gazeTargetKey) {
-      this.resetGazeTarget();
-      this.gazeTargetKey = key ?? '';
-    }
-    if (!target) return;
-    this.gazeElapsed += delta;
-    const progress = Math.min(1, this.gazeElapsed / this.settings.dwellTime);
-    this.hooks.onGazeProgress(progress, true);
-    if (progress >= 1 && !this.gazeFired) {
-      this.gazeFired = true;
-      if (target.kind === 'window') {
-        this.focusWindow(target.window.state.id);
-        if (target.region.action === 'content') {
-          const event = new PointerEvent('pointerup', { pointerId: -1, pointerType: 'gaze', bubbles: true });
-          this.activateWindowRegion(target.window, target.region, this.canvas.clientWidth / 2, this.canvas.clientHeight / 2, event);
-        } else if (!['drag', 'rotate', 'roll', 'depth', 'resize'].includes(target.region.action)) {
-          this.activateWindowRegion(target.window, target.region, this.canvas.clientWidth / 2, this.canvas.clientHeight / 2, new PointerEvent('pointerup', { pointerId: -1, pointerType: 'gaze', bubbles: true }));
-        }
-      } else target.action();
-    }
-  }
-
-  private resetGazeTarget(): void {
-    this.gazeTargetKey = '';
-    this.gazeElapsed = 0;
-    this.gazeFired = false;
-  }
-
-  private gazeTargetAtCenter(): GazeTarget | null {
-    this.gazeRaycaster.setFromCamera(new Vector2(0, 0), this.stereo.leftCamera);
-    if (this.hooks.keyboard.isOpen) {
-      const target = this.hooks.keyboard.keyboard.pick(this.gazeRaycaster);
-      return target ? { kind: 'keyboard', key: `keyboard:${target.key}`, action: target.action } : null;
-    }
-    if (this.spatialInput.isOpen) {
-      const hit = this.gazeRaycaster.intersectObject(this.spatialInput.surface, false)[0];
-      const uv = hit?.uv;
-      const target = uv ? this.spatialInput.target(uv.x, uv.y) : null;
-      return target ? { kind: 'input', key: `input:${target.key}`, action: target.action } : null;
-    }
-    const objects = [
-      ...(this.taskbar.group.visible ? [this.taskbar.surface] : []),
-      ...[...this.windows.values()].filter((window) => window.visible).map((window) => window.surface),
-    ];
-    const hit = this.gazeRaycaster.intersectObjects(objects, false).sort((a, b) => a.distance - b.distance)[0];
-    if (!hit?.uv) return null;
-    if (hit.object === this.taskbar.surface) {
-      const target = this.taskbar.target(hit.uv.x, hit.uv.y);
-      return target ? {
-        kind: 'taskbar',
-        key: `taskbar:${target.key}`,
-        action: () => {
-          const action = this.taskbar.activate(target);
-          if (action) this.activateTaskbarAction(action);
-        },
-      } : null;
-    }
-    const window = this.windows.get(hit.object.userData.windowId as string);
-    if (!window) return null;
-    const region = window.hitTest(hit.uv.x, hit.uv.y);
-    return { kind: 'window', window, region };
-  }
-
   private emitHandFrame(frame: HandVisualFrame | null): void {
     this.handVisualFrame = frame;
     this.hooks.onHandFrame(frame);
@@ -1535,7 +1415,7 @@ export class SpatialScene {
       this.emitHandFrame(null);
       return;
     }
-    if (this.pointers.size > 0 || this.vrPointer) {
+    if (this.pointers.size > 0) {
       this.finishHandDrag(false);
       this.handInteractions.forEach((interaction) => interaction.reset());
       this.emitHandFrame({ x: 0, y: 0, pinching: false, progress: 0, cursor: false, hands, arms });
@@ -1601,7 +1481,7 @@ export class SpatialScene {
     const frame = interaction.update(x, y, primary.pinching, primary.delta);
     const cursor = !this.vrActive && x >= 0 && x <= width && y >= 0 && y <= height;
     this.emitHandFrame({ x, y, pinching: frame.pinching, progress: frame.progress, cursor, hands, arms });
-    if (this.vrActive && !this.gamepadEngaged) this.updateVrHandHover(x, y, true);
+    if (this.vrActive) this.updateVrHandHover(x, y);
     if (frame.activate && !this.gamepadEngaged) {
       this.activateHandAt(x, y);
       if (this.drag?.pointerId === -2 && this.drag.action === 'resize' && primary.pinchDistance !== null && primary.pinchDistance > 0) {
@@ -1642,14 +1522,14 @@ export class SpatialScene {
     }
   }
 
-  private activateHandAt(x: number, y: number, pointerId = -2, event?: PointerEvent): void {
+  private activateHandAt(x: number, y: number): void {
     if (!this.vrActive && this.hooks.activateDomElement(x, y)) return;
-    this.activateSpatialAt(x, y, pointerId, event, false);
+    this.activateSpatialAt(x, y);
   }
 
-  private activateSpatialAt(x: number, y: number, pointerId: number, event: PointerEvent | undefined, immediate: boolean): void {
+  private activateSpatialAt(x: number, y: number, event?: PointerEvent): void {
     if (this.drag && !this.handDragging) return;
-    if (!(pointerId === -2 ? this.updateHandRayAt(x, y) : this.updateRayAt(x, y))) return;
+    if (!this.updateHandRayAt(x, y)) return;
     if (this.hooks.keyboard.isOpen) {
       const target = this.hooks.keyboard.keyboard.pick(this.raycaster);
       if (target) target.action();
@@ -1672,52 +1552,31 @@ export class SpatialScene {
     }
     const picked = this.pickWindow();
     if (!picked) {
-      if (immediate) return;
-      if (pointerId === -2) {
-        if (this.panorama) this.handEnvironmentDrag = { x, y, rotationX: this.panorama.rotation.x, rotationY: this.panorama.rotation.y };
-        else this.handLookDrag = { x, y, yaw: this.yaw, pitch: this.pitch };
-      } else {
-        this.lookPointer = { id: pointerId, x, y, yaw: this.yaw, pitch: this.pitch };
-      }
+      if (this.panorama) this.handEnvironmentDrag = { x, y, rotationX: this.panorama.rotation.x, rotationY: this.panorama.rotation.y };
+      else this.handLookDrag = { x, y, yaw: this.yaw, pitch: this.pitch };
       return;
     }
     const { window, uv } = picked;
     this.focusWindow(window.state.id);
     const region = window.hitTest(uv.x, uv.y);
     if (region.action === 'content') {
-      if (immediate) {
-        const pointerEvent = event ?? new PointerEvent('pointerup', { clientX: x, clientY: y, pointerId, pointerType: 'gamepad', bubbles: true });
-        this.activateWindowRegion(window, region, x, y, pointerEvent);
-      } else if (pointerId === -2) {
-        this.handScroll = {
-          window,
-          region,
-          contentX: region.contentX ?? 0,
-          contentY: region.contentY ?? 0,
-          y,
-          lastY: y,
-          moved: false,
-        };
-      } else {
-        this.contentPointer = {
-          pointerId,
-          window,
-          region,
-          x,
-          y,
-          lastY: y,
-          moved: false,
-        };
-      }
+      this.handScroll = {
+        window,
+        region,
+        contentX: region.contentX ?? 0,
+        contentY: region.contentY ?? 0,
+        y,
+        lastY: y,
+        moved: false,
+      };
       return;
     }
-    if (immediate && ['drag', 'rotate', 'roll', 'depth', 'resize'].includes(region.action)) return;
     const pointerEvent = event ?? new PointerEvent('pointerdown', { clientX: x, clientY: y, pointerId: -2, pointerType: 'hand', bubbles: true });
     this.activateWindowRegion(window, region, x, y, pointerEvent);
   }
 
-  private updateVrHandHover(x: number, y: number, handCoordinates = false): void {
-    if (!(handCoordinates ? this.updateHandRayAt(x, y) : this.updateRayAt(x, y))) {
+  private updateVrHandHover(x: number, y: number): void {
+    if (!this.updateHandRayAt(x, y)) {
       this.clearHoveredWindow();
       this.taskbar.hover(-1, -1);
       this.spatialInput.clearHover();
@@ -1949,7 +1808,7 @@ export class SpatialScene {
     const eye = undoLensDistortion(
       rightEye ? (x - eyeWidth) / eyeWidth : x / eyeWidth,
       y / bounds.height,
-      this.settings.distortion,
+      this.stereo.effectiveDistortion,
     );
     const pointer = rightEye ? this.pointerNdcRight : this.pointerNdc;
     pointer.set(eye.u * 2 - 1, -(eye.v * 2 - 1));
@@ -1963,8 +1822,11 @@ export class SpatialScene {
     const localX = x - bounds.left;
     const localY = y - bounds.top;
     const eyeWidth = bounds.width / 2;
-    if (eyeWidth <= 0 || bounds.height <= 0 || localX < 0 || localY < 0 || localX > eyeWidth || localY > bounds.height) return false;
-    return this.updateVrRayAt(localX, localY);
+    const point = viewportPointToNdc({ x: localX, y: localY }, { width: eyeWidth, height: bounds.height });
+    if (!point) return false;
+    this.pointerNdc.set(point.x, point.y);
+    this.raycaster.setFromCamera(this.pointerNdc, this.stereo.leftCamera);
+    return true;
   }
 
   private pickWindow(): { window: SpatialWindow; uv: Vector2 } | null {
@@ -1976,14 +1838,7 @@ export class SpatialScene {
   }
 
   private handlePointerDown = (event: PointerEvent): void => {
-    if (this.vrActive && event.pointerType !== 'mouse') return;
-    if (this.vrActive) {
-      if (event.button !== 0 && event.pointerType === 'mouse') return;
-      this.canvas.setPointerCapture(event.pointerId);
-      this.vrPointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
-      this.activateHandAt(event.clientX, event.clientY, event.pointerId, event);
-      return;
-    }
+    if (this.vrActive) return;
     if (this.handDragging) return;
     this.canvas.setPointerCapture(event.pointerId);
     this.pointers.set(event.pointerId, new Vector2(event.clientX, event.clientY));
@@ -2032,29 +1887,7 @@ export class SpatialScene {
   };
 
   private handlePointerMove = (event: PointerEvent): void => {
-    if (this.vrActive && event.pointerType !== 'mouse') return;
-    if (this.vrActive) {
-      if (this.vrPointer?.id !== event.pointerId) return;
-      this.vrPointer.x = event.clientX;
-      this.vrPointer.y = event.clientY;
-      this.updateVrHandHover(event.clientX, event.clientY);
-      if (this.lookPointer?.id === event.pointerId) {
-        this.yaw = this.lookPointer.yaw - (event.clientX - this.lookPointer.x) * 0.004;
-        this.pitch = MathUtils.clamp(this.lookPointer.pitch - (event.clientY - this.lookPointer.y) * 0.004, -1.25, 1.25);
-        return;
-      }
-      if (this.contentPointer?.pointerId === event.pointerId) {
-        const movement = this.contentPointer.lastY - event.clientY;
-        if (Math.abs(movement) >= 2) {
-          this.contentPointer.window.scrollContent(movement);
-          this.contentPointer.lastY = event.clientY;
-          this.contentPointer.moved = true;
-        }
-        return;
-      }
-      if (this.drag?.pointerId === event.pointerId) this.updateDrag(event.clientX, event.clientY, 1);
-      return;
-    }
+    if (this.vrActive) return;
     if (this.pointers.has(event.pointerId)) this.pointers.set(event.pointerId, new Vector2(event.clientX, event.clientY));
     if (this.lookPointer?.id === event.pointerId) {
       this.yaw = this.lookPointer.yaw - (event.clientX - this.lookPointer.x) * 0.004;
@@ -2079,20 +1912,7 @@ export class SpatialScene {
   };
 
   private handlePointerUp = (event: PointerEvent): void => {
-    if (this.vrActive && event.pointerType !== 'mouse') return;
-    if (this.vrActive) {
-      if (this.vrPointer?.id !== event.pointerId) return;
-      const pendingContent = this.contentPointer;
-      this.vrPointer = null;
-      if (event.type === 'pointerup' && pendingContent?.pointerId === event.pointerId && !pendingContent.moved) {
-        this.activateWindowRegion(pendingContent.window, pendingContent.region, pendingContent.x, pendingContent.y, event);
-      }
-      if (pendingContent?.pointerId === event.pointerId) this.contentPointer = null;
-      if (this.drag?.pointerId === event.pointerId) this.endWindowDrag();
-      if (this.lookPointer?.id === event.pointerId) this.lookPointer = null;
-      if (this.canvas.hasPointerCapture(event.pointerId)) this.canvas.releasePointerCapture(event.pointerId);
-      return;
-    }
+    if (this.vrActive) return;
     const pendingContent = this.contentPointer;
     const wasPinching = this.pointers.size > 1;
     this.pointers.delete(event.pointerId);

@@ -567,7 +567,7 @@ export class SpatialKeyboard {
       const eyeAspect = Math.max(0.05, aspect);
       const halfHeight = Math.tan(fov * Math.PI / 360) * distance;
       const tangent = halfHeight / distance;
-      const lensDistortion = Math.max(0, Math.min(0.3, distortion));
+      const lensDistortion = Math.max(0, Number.isFinite(distortion) ? distortion : 0);
       const lapTilt = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), -0.16);
       const fit = Math.min(
         halfHeight * 2 * eyeAspect * 0.9 / this.metrics.width,
@@ -598,7 +598,7 @@ export class SpatialKeyboard {
             const ndcY = rotatedY / (depth * tangent);
             const radiusSquared = ndcX * ndcX + ndcY * ndcY;
             const lensScale = 1 + lensDistortion * radiusSquared
-              + lensDistortion * 0.35 * radiusSquared * radiusSquared;
+              + lensDistortion * 0.353742 * radiusSquared * radiusSquared;
             minY = Math.min(minY, ndcY * lensScale);
             maxY = Math.max(maxY, ndcY * lensScale);
             maxX = Math.max(maxX, Math.abs(ndcX * lensScale));
@@ -607,8 +607,7 @@ export class SpatialKeyboard {
         if (maxX <= 0.96 && minY >= -0.96 && maxY <= 0.96) break;
         if (maxX > 0.96) keyboardScale *= 0.96 / maxX;
         if (maxY - minY > 1.92) keyboardScale *= 1.92 / (maxY - minY);
-        if (minY < -0.96) bottom += -0.96 - minY;
-        if (maxY > 0.96) bottom -= maxY - 0.96;
+        bottom -= (minY + maxY) * 0.5 * halfHeight;
       }
 
       const position = new Vector3(0, centerY, -distance).applyQuaternion(cameraQuaternion).add(cameraPosition);

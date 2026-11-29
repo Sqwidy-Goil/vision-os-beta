@@ -51,13 +51,14 @@ function pose(value: unknown): WindowPoseState | undefined {
 export function sanitizeSettings(value: unknown): AppSettings {
   if (!value || typeof value !== 'object') return { ...DEFAULT_SETTINGS };
   const settings = value as Partial<AppSettings>;
+  const legacyCardboardDefaults = settings.ipd === 64 && settings.fov === 70 && settings.distortion === 0.08;
   return {
     motionSensitivity: finite(settings.motionSensitivity, DEFAULT_SETTINGS.motionSensitivity, 0.25, 2),
     quality: QUALITIES.includes(settings.quality as QualityMode) ? settings.quality as QualityMode : DEFAULT_SETTINGS.quality,
-    ipd: finite(settings.ipd, DEFAULT_SETTINGS.ipd, 50, 80),
+    ipd: finite(legacyCardboardDefaults ? DEFAULT_SETTINGS.ipd : settings.ipd, DEFAULT_SETTINGS.ipd, 50, 80),
     vrDistance: finite(settings.vrDistance, DEFAULT_SETTINGS.vrDistance, 3, 12),
-    fov: finite(settings.fov, DEFAULT_SETTINGS.fov, 50, 100),
-    distortion: finite(settings.distortion, DEFAULT_SETTINGS.distortion, 0, 0.3),
+    fov: finite(legacyCardboardDefaults ? DEFAULT_SETTINGS.fov : settings.fov, DEFAULT_SETTINGS.fov, 50, 100),
+    distortion: finite(legacyCardboardDefaults ? DEFAULT_SETTINGS.distortion : settings.distortion, DEFAULT_SETTINGS.distortion, 0, 0.6),
     environment: environmentId(settings.environment),
     headLockDefault: settings.headLockDefault === true,
     glassTransparency: finite(settings.glassTransparency, DEFAULT_SETTINGS.glassTransparency, 0, 0.95),

@@ -34,12 +34,12 @@ export const STEREO_FRAGMENT_SHADER = `
     float radius = distortedRadius;
     for (int iteration = 0; iteration < 6; iteration++) {
       float radiusSquared = radius * radius;
-      float value = radius * (1.0 + distortion * radiusSquared + distortion * 0.35 * radiusSquared * radiusSquared) - distortedRadius;
-      float derivative = 1.0 + 3.0 * distortion * radiusSquared + 5.0 * distortion * 0.35 * radiusSquared * radiusSquared;
+      float value = radius * (1.0 + distortion * radiusSquared + distortion * 0.353742 * radiusSquared * radiusSquared) - distortedRadius;
+      float derivative = 1.0 + 3.0 * distortion * radiusSquared + 5.0 * distortion * 0.353742 * radiusSquared * radiusSquared;
       radius = max(0.0, radius - value / derivative);
     }
     float radiusSquared = radius * radius;
-    float scale = 1.0 + distortion * radiusSquared + distortion * 0.35 * radiusSquared * radiusSquared;
+    float scale = 1.0 + distortion * radiusSquared + distortion * 0.353742 * radiusSquared * radiusSquared;
     return (p / scale) * 0.5 + 0.5;
   }
 
@@ -57,6 +57,13 @@ export const STEREO_FRAGMENT_SHADER = `
   }
 `;
 
+export const CARDBOARD_PROFILE = {
+  ipdMillimeters: 60,
+  fov: 70,
+  distortion: 0.441,
+  quarticRatio: 0.156 / 0.441,
+} as const;
+
 export function eyeCameraPositions(ipdMillimeters: number): [number, number] {
   const separation = Math.max(0, ipdMillimeters) / 1000;
   if (separation === 0) return [0, 0];
@@ -69,9 +76,9 @@ export function undoLensDistortion(u: number, v: number, distortion: number): { 
   const distortedRadius = Math.hypot(distortedX, distortedY);
   if (distortedRadius === 0) return { u: 0.5, v: 0.5 };
   const quadratic = distortion;
-  const quartic = distortion * 0.35;
+  const quartic = distortion * CARDBOARD_PROFILE.quarticRatio;
   let radius = distortedRadius;
-  for (let iteration = 0; iteration < 6; iteration += 1) {
+  for (let iteration = 0; iteration < 8; iteration += 1) {
     const radiusSquared = radius * radius;
     const value = radius * (1 + quadratic * radiusSquared + quartic * radiusSquared * radiusSquared) - distortedRadius;
     const derivative = 1 + 3 * quadratic * radiusSquared + 5 * quartic * radiusSquared * radiusSquared;
@@ -95,9 +102,9 @@ export class StereoRenderer {
   private compositeMaterial: ShaderMaterial;
   private logicalWidth = 1;
   private logicalHeight = 1;
-  private ipdMillimeters = 64;
-  private fov = 70;
-  private distortion = 0.08;
+  private ipdMillimeters: number = CARDBOARD_PROFILE.ipdMillimeters;
+  private fov: number = CARDBOARD_PROFILE.fov;
+  private distortion: number = CARDBOARD_PROFILE.distortion;
 
   constructor(private readonly renderer: WebGLRenderer) {
     this.leftTarget = new WebGLRenderTarget(1, 1, { depthBuffer: true });
@@ -137,8 +144,12 @@ export class StereoRenderer {
     this.ipdMillimeters = ipdMillimeters;
     this.fov = fov;
     this.distortion = distortion;
-    this.compositeMaterial.uniforms.distortion.value = distortion;
+    this.compositeMaterial.uniforms.distortion.value = this.effectiveDistortion;
     this.updateProjection();
+  }
+
+  get effectiveDistortion(): number {
+    return Number.isFinite(this.distortion) ? Math.max(0, this.distortion) : 0;
   }
 
   private updateProjection(): void {
@@ -180,7 +191,7 @@ export class StereoRenderer {
       this.renderer.render(background, this.compositeCamera);
       this.renderer.clearDepth();
     }
-    if (overlay) this.renderer.render(overlay, this.leftCamera);
+    if (overlay) this.renderer.render(overlay, this.rightCamera);
     this.renderer.render(scene, this.rightCamera);
     this.renderer.autoClear = autoClear;
 

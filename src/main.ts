@@ -33,10 +33,6 @@ const toastElement = element('toast');
 const modalBackdrop = element('modal-backdrop');
 const modalContent = element('modal-content');
 const modalTitle = element('modal-title');
-const gazeReticle = element('gaze-reticle');
-const gazeReticleRight = element('gaze-reticle-right');
-const gazeProgress = element('gaze-progress');
-const gazeProgressRight = element('gaze-progress-right');
 const handCursor = element('hand-cursor');
 const handsButton = element<HTMLButtonElement>('hands-button');
 let settings = loadSettings();
@@ -50,16 +46,16 @@ let handsActive = false;
 let handsBusy = false;
 let vrHandsStarting = false;
 let handRequestGeneration = 0;
-let handCameraOwned = false;
-let frontHandCameraOwned = false;
+let handCameraOwner: string | null = null;
 let handSource: 'rear' | 'front' = 'rear';
-let rearPausedForHands = false;
 let vrAutoHands = false;
 let vrEnvironmentBeforeEntry: EnvironmentId | null = null;
 let vrForcedCamera = false;
-let spatialCameraOwned = false;
+let vrMotionWasEnabled = false;
+let vrMotionWasGyro = false;
+let spatialCameraOwner: string | null = null;
 let spatialModeGeneration = 0;
-let environmentCameraOwned = false;
+let environmentCameraOwner: string | null = null;
 let environmentCameraGeneration = 0;
 let manualCameraOwned = false;
 let vrFullscreenEntered = false;
@@ -304,6 +300,7 @@ function handleGamepadDomInput(control: GamepadControl): boolean {
 }
 
 function handleGamepadCommand(command: GamepadCommand): void {
+  if (vrActive && command !== 'back') return;
   if (modalBackdrop.classList.contains('open') && command !== 'back') return;
   switch (command) {
     case 'back':
@@ -340,41 +337,36 @@ function currentHandCamera(): RearCamera | FrontCamera {
 }
 
 function releaseHandCamera(): void {
-  if (handSource === 'front' && frontHandCameraOwned) frontCamera.release('hands');
-  if (handSource === 'rear' && handCameraOwned) rearCamera.release('hands');
-  frontHandCameraOwned = false;
-  handCameraOwned = false;
+  const owner = handCameraOwner;
+  handCameraOwner = null;
+  if (owner && handSource === 'front') frontCamera.release(owner);
+  if (owner && handSource === 'rear') rearCamera.release(owner);
+  handSource = 'rear';
 }
 
 function releaseEnvironmentRequest(): void {
   environmentCameraGeneration += 1;
-  rearCamera.release('environment');
-  environmentCameraOwned = false;
+  if (environmentCameraOwner) rearCamera.release(environmentCameraOwner);
+  environmentCameraOwner = null;
 }
 
 async function requestEnvironmentCamera(): Promise<boolean> {
-  if (environmentCameraOwned && rearCamera.active) return true;
+  if (environmentCameraOwner && rearCamera.active) return true;
   releaseEnvironmentRequest();
   const generation = environmentCameraGeneration;
+  const owner = `environment:${generation}`;
   try {
-    const lease = await rearCamera.acquire('environment');
+    const lease = await rearCamera.acquire(owner);
     if (generation !== environmentCameraGeneration || !rearCamera.active) {
       lease.release();
       return false;
     }
-    environmentCameraOwned = true;
+    environmentCameraOwner = owner;
     return true;
   } catch {
-    if (generation === environmentCameraGeneration) environmentCameraOwned = false;
+    if (generation === environmentCameraGeneration) environmentCameraOwner = null;
     return false;
   }
-}
-
-function restoreRearAfterHandFallback(): void {
-  if (!rearPausedForHands) return;
-  rearPausedForHands = false;
-  if (settings.environment === 'camera') void requestEnvironmentCamera();
-  if (vrActive && settings.spatialMode !== 'off') void setSpatialMode(settings.spatialMode, true);
 }
 
 function disableHandControls(): void {
@@ -383,60 +375,58 @@ function disableHandControls(): void {
   armTracker.disable();
   syncHandControls(false);
   releaseHandCamera();
-  handSource = 'rear';
   handsActive = false;
-  restoreRearAfterHandFallback();
 }
 
-function pauseRearCameraForHands(): boolean {
-  const wasActive = rearCamera.active;
-  environmentCameraGeneration += 1;
-  rearCamera.stopAll();
-  handCameraOwned = false;
-  environmentCameraOwned = false;
-  spatialCameraOwned = false;
-  manualCameraOwned = false;
-  return wasActive;
-}
-
-async function acquireHandCamera(preferFront: boolean): Promise<void> {
+async function acquireHandCamera(preferFront: boolean, owner: string, current: () => boolean): Promise<boolean> {
   releaseHandCamera();
   if (!preferFront) {
-    await rearCamera.acquire('hands');
-    handCameraOwned = true;
+    const lease = await rearCamera.acquire(owner);
+    if (!current()) {
+      lease.release();
+      return false;
+    }
+    handCameraOwner = owner;
     handSource = 'rear';
-    return;
+    return true;
   }
   try {
-    await frontCamera.acquire('hands');
-    frontHandCameraOwned = true;
+    const lease = await frontCamera.acquire(owner);
+    if (!current()) {
+      lease.release();
+      return false;
+    }
+    handCameraOwner = owner;
     handSource = 'front';
-  } catch (error) {
-    const busy = error instanceof Error && /notreadableerror|aborterror|busy|not readable/i.test(`${error.name} ${error.message}`);
-    if (!busy || !rearCamera.active) throw error;
-    rearPausedForHands = pauseRearCameraForHands();
+    return true;
+  } catch {
+    if (!current()) return false;
     try {
-      await frontCamera.acquire('hands');
-      frontHandCameraOwned = true;
-      handSource = 'front';
-      notify('Front camera tracks your hands. This iPhone allowed only one live camera, so rear passthrough is paused.');
-    } catch (frontError) {
-      restoreRearAfterHandFallback();
-      throw frontError;
+      const lease = await rearCamera.acquire(owner);
+      if (!current()) {
+        lease.release();
+        return false;
+      }
+      handCameraOwner = owner;
+      handSource = 'rear';
+      return true;
+    } catch {
+      throw new Error('Neither the front nor the rear camera could start hand tracking.');
     }
   }
 }
 
 async function enableHandControls(vrEntryGeneration = vrGeneration): Promise<boolean> {
   if (!handTracker.available) {
-    notify('Hand controls need WebAssembly, which is unavailable in this browser. Gaze and controller controls remain available.');
+    notify('Hand controls need WebAssembly, which is unavailable in this browser. Hand navigation cannot start.');
     return false;
   }
   const request = ++handRequestGeneration;
   const current = (): boolean => request === handRequestGeneration && vrEntryGeneration === vrGeneration;
   try {
-    await acquireHandCamera(vrActive);
-    if (!current()) return false;
+    const owner = `hands:${request}`;
+    const acquired = await acquireHandCamera(vrActive, owner, current);
+    if (!acquired || !current()) return false;
     const enabled = await handTracker.enable();
     if (!current()) return false;
     if (!enabled || !currentHandCamera().ready) {
@@ -448,7 +438,9 @@ async function enableHandControls(vrEntryGeneration = vrGeneration): Promise<boo
     if (vrActive) vrAutoHands = true;
     notify(handSource === 'front'
       ? 'Front-camera hands active. Point and pinch to select; use two hands to resize.'
-      : 'Hands active. Point and pinch to activate; use two hands over a window to pinch-resize it.');
+      : vrActive
+        ? 'Rear-camera hands active. Hold your hands in front of the phone; passthrough stays live.'
+        : 'Hands active. Point and pinch to activate; use two hands over a window to pinch-resize it.');
     return true;
   } catch {
     if (!current()) return false;
@@ -485,10 +477,13 @@ function updateMotionStatus(message: string, error = false): void {
 }
 
 function updateCameraStatus(message: string, error = false): void {
-  setStatus('camera-status', error ? 'Camera issue' : rearCamera.active ? 'Rear camera' : 'Camera off', error);
+  const cameraLabel = rearCamera.active
+    ? rearCamera.facingMode === 'unknown' ? 'Camera • facing unknown' : 'Rear camera'
+    : 'Camera off';
+  setStatus('camera-status', error ? 'Camera issue' : cameraLabel, error);
   if (!rearCamera.active) {
-    environmentCameraOwned = false;
-    spatialCameraOwned = false;
+    environmentCameraOwner = null;
+    spatialCameraOwner = null;
     manualCameraOwned = false;
     if (handsActive && handSource !== 'front') disableHandControls();
   }
@@ -499,18 +494,11 @@ const motion = new MotionController(updateMotionStatus);
 const rearCamera = new RearCamera(updateCameraStatus);
 const frontCamera = new FrontCamera((message, error = false) => {
   notify(message);
-  if (error) disableHandControls();
+  if (error && handCameraOwner && handSource === 'front') disableHandControls();
 });
 const handTracker = new HandTracker((message, error = false) => {
   notify(message);
-  if (error) {
-    armTracker.disable();
-    syncHandControls(false);
-    releaseHandCamera();
-    handSource = 'rear';
-    handsActive = false;
-    restoreRearAfterHandFallback();
-  }
+  if (error) disableHandControls();
 });
 const armTracker = new ArmTracker((message, error = false) => {
   if (error) notify(message);
@@ -834,19 +822,20 @@ function updateSpatialStatus(capabilities: SpatialCapabilities): void {
 
 async function setSpatialMode(mode: AppSettings['spatialMode'], requestSensors = vrActive): Promise<void> {
   const generation = ++spatialModeGeneration;
-  if (spatialCameraOwned) {
-    rearCamera.release('spatial');
-    spatialCameraOwned = false;
+  if (spatialCameraOwner) {
+    rearCamera.release(spatialCameraOwner);
+    spatialCameraOwner = null;
   }
   let cameraAvailable = false;
   if (requestSensors && (mode === 'camera' || mode === 'full')) {
+    const owner = `spatial:${generation}`;
     try {
-      await rearCamera.acquire('spatial');
+      const lease = await rearCamera.acquire(owner);
       if (generation !== spatialModeGeneration) {
-        rearCamera.release('spatial');
+        lease.release();
         return;
       }
-      spatialCameraOwned = true;
+      spatialCameraOwner = owner;
       cameraAvailable = rearCamera.ready;
     } catch {
       if (generation !== spatialModeGeneration) return;
@@ -856,7 +845,7 @@ async function setSpatialMode(mode: AppSettings['spatialMode'], requestSensors =
   if (generation !== spatialModeGeneration) return;
   try {
     if (mode === 'off') {
-      if (motion.enabled) await motion.enable({ gyro: false });
+      if (!vrActive && motion.enabled) await motion.enable({ gyro: false });
     } else if (requestSensors) {
       await motion.enable({ gyro: true, onGyro: (sample) => {
         if (generation !== spatialModeGeneration) return;
@@ -1053,7 +1042,7 @@ function showControlsGuide(): void {
   closeModal();
   modalTitle.textContent = 'Controls & commands';
   const intro = document.createElement('p');
-  intro.textContent = 'Use touch outside VR. Inside VR, use your hands, a game controller, or Cardboard gaze; finger swiping is disabled.';
+  intro.textContent = 'Use touch or mouse outside VR. Inside VR, only your hands control the view and interface; finger swiping, gaze, physical keyboards and controllers cannot navigate.';
   const sections: Array<[string, string[]]> = [
     ['Touch and mouse', [
       'Drag a window title bar to move it. Use the rotate control to tilt it, or the bottom-right corner to resize it.',
@@ -1061,7 +1050,7 @@ function showControlsGuide(): void {
       'Tap app buttons, title-bar controls, launcher items, settings, and Window Manager actions.',
     ]],
     ['Hand controls', [
-      'Enable Hands in the top bar, or enter VR to request the front camera automatically. The MediaPipe runtime and hand model are bundled locally.',
+      'Enable Hands in the top bar before VR, or enter VR to start hand tracking automatically. The MediaPipe runtime and hand model are bundled locally.',
       'Point with your index fingertip. Pinch thumb and index, or hold the cursor still for the configured delay, to activate a control.',
       'Pinch a title bar, rotate control, or resize corner and keep holding to drag.',
       'Bring two hands together, pinch both, then spread their index fingertips over a window to resize it. Lower either hand to finish.',
@@ -1073,20 +1062,20 @@ function showControlsGuide(): void {
       'Cycle a window between World, Head, and Individual anchoring with its mode button.',
       'Choose “Arrange around me” in Settings or Window Manager to place floating windows in a world-space arc.',
       'Use the title-bar Anchor control or Window Manager action for persistent placement. Drag, roll, depth, and two-hand resize are managed in 6DOF.',
-      'Enter VR for fullscreen rear-camera passthrough and separate left/right eye rendering. Hands use the front camera; on single-camera iPhones the last rear frame stays visible while hands are active.',
-      'Point and pinch to select, or center a content control and hold your gaze. Use Settings to adjust IPD, screen distance, field of view, lens correction, sensitivity, and orientation calibration.',
+      'Enter VR for live fullscreen rear-camera passthrough and separate left/right eye rendering. Hands use the front camera when available; on single-camera iPhones the live rear feed is retained and also used for hand tracking.',
+      'Point and pinch to select. Phone orientation controls the view; use Recalibrate orientation while holding the phone in your preferred landscape position. Touch, mouse, physical-keyboard, gaze and controller navigation are disabled in VR.',
     ]],
     ['Game controller', [
       'Pair the controller in system Bluetooth settings, then press a button. Detection is automatic through the Gamepad API; Web Bluetooth selection is separate.',
-      'D-pad or left stick moves DOM focus. In VR it moves the cursor; the right stick looks around. A activates, B goes back, X opens the keyboard.',
-      'Y opens the launcher or Window Manager, Start opens Settings, shoulder buttons switch windows, triggers change depth, and the Home button opens this guide.',
+      'D-pad or left stick moves DOM focus. A activates, B goes back, and X opens the keyboard.',
+      'Y opens the launcher or Window Manager, Start opens Settings, shoulder buttons switch windows, triggers change depth, and the Home button opens this guide. Controller navigation is disabled in VR.',
       'Browsers cannot scan, join, or grant permission for Wi-Fi networks. The device button reports this limitation instead of faking a permission.',
     ]],
     ['Keyboard and privacy', [
       'Use 123 on the universal keyboard for direct digits and a decimal point, then ABC to return to letters. Shift, Caps, accents and QWERTY remain available.',
       'L: launcher. H: hand controls. G: this guide. A: arrange windows. K: keyboard. P: anchor/release. Escape: close a panel, dialog, or VR.',
       'Camera frames, scans, and files remain on this device. Only AI prompts explicitly sent with your key go to OpenAI.',
-      'Hand tracking uses the bundled local model and runtime. Camera and motion access require HTTPS and your permission; gaze remains available if tracking fails.',
+      'Hand tracking uses the bundled local model and runtime. Camera and motion access require HTTPS and your permission; VR remains available when hand tracking is unavailable.',
     ]],
   ];
   const content = document.createDocumentFragment();
@@ -1179,12 +1168,6 @@ const scene: SpatialScene = new SpatialScene(canvas, element('dom-layer'), motio
   handTracker,
   armTracker,
   onWindowsChanged,
-  onGazeProgress: (progress, active) => {
-    gazeProgress.style.setProperty('--gaze', `${progress * 360}deg`);
-    gazeProgressRight.style.setProperty('--gaze', `${progress * 360}deg`);
-    gazeReticle.style.opacity = active ? '1' : '0.55';
-    gazeReticleRight.style.opacity = active ? '1' : '0.55';
-  },
   onHandFrame: updateHandFrame,
   activateDomElement,
   gamepadDomInput: handleGamepadDomInput,
@@ -1267,9 +1250,11 @@ function releaseVrLandscape(): void {
 
 async function activateVr(generation: number): Promise<void> {
   const current = (): boolean => vrActive && generation === vrGeneration;
+  vrMotionWasEnabled = motion.enabled;
+  vrMotionWasGyro = motion.gyroEnabled;
+  const motionRequest = motion.enable({ gyro: true });
   const handsWereActive = handsActive || handTracker.active;
   vrAutoHands = true;
-  if (handsWereActive) disableHandControls();
   vrEnvironmentBeforeEntry = settings.environment;
   vrForcedCamera = settings.environment !== 'camera';
   if (vrForcedCamera) updateSettings({ environment: 'camera' });
@@ -1285,14 +1270,15 @@ async function activateVr(generation: number): Promise<void> {
     notify('Rear-camera passthrough is unavailable. Check camera permission; hand tracking can still use the front camera.');
   }
   if (!current()) return;
+  if (handsWereActive) disableHandControls();
   scene.resize();
   try {
-    if (settings.spatialMode !== 'off') await motion.enable({ gyro: true });
+    await motionRequest;
   } catch {
     if (!current()) return;
   }
   if (!current()) return;
-  if (settings.spatialMode !== 'off') await setSpatialMode(settings.spatialMode, true);
+  await setSpatialMode(settings.spatialMode, true);
   if (!current()) return;
   vrHandsStarting = true;
   try {
@@ -1302,7 +1288,7 @@ async function activateVr(generation: number): Promise<void> {
   } finally {
     if (generation === vrGeneration || !vrActive) vrHandsStarting = false;
   }
-  if (current()) notify('VR ready. Raise one hand to the front camera, point at a control, then pinch or hold to select.');
+  if (current()) notify(`VR ready. ${handSource === 'front' ? 'Raise one hand to the front camera' : 'Hold one or two hands in front of the rear camera'}, point at a control, then pinch or hold to select.`);
 }
 
 function setVrActive(active: boolean): void {
@@ -1326,9 +1312,9 @@ function setVrActive(active: boolean): void {
     vrHandsStarting = false;
     releaseVrLandscape();
     spatialModeGeneration += 1;
-    if (spatialCameraOwned) {
-      rearCamera.release('spatial');
-      spatialCameraOwned = false;
+    if (spatialCameraOwner) {
+      rearCamera.release(spatialCameraOwner);
+      spatialCameraOwner = null;
     }
     if (vrForcedCamera && vrEnvironmentBeforeEntry && settings.environment === 'camera') {
       updateSettings({ environment: vrEnvironmentBeforeEntry });
@@ -1337,6 +1323,10 @@ function setVrActive(active: boolean): void {
       vrAutoHands = false;
       disableHandControls();
     }
+    if (!vrMotionWasEnabled) motion.disable();
+    else if (!vrMotionWasGyro && motion.gyroEnabled) void motion.enable({ gyro: false });
+    vrMotionWasEnabled = false;
+    vrMotionWasGyro = false;
     vrForcedCamera = false;
     vrEnvironmentBeforeEntry = null;
     scene.resize();
@@ -1539,7 +1529,7 @@ globalThis.addEventListener('keydown', (event) => {
     }
     return;
   }
-  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.ctrlKey || event.metaKey || event.altKey || vrActive) return;
   const target = event.target;
   const typing = target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable);
   if (typing || modalBackdrop.classList.contains('open') || event.repeat) return;

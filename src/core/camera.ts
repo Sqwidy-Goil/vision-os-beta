@@ -30,7 +30,24 @@ export class CameraSource {
     this.video.muted = true;
     this.video.autoplay = true;
     this.video.setAttribute('playsinline', '');
+    this.video.addEventListener('pause', this.resumePlayback);
+    this.video.addEventListener('waiting', this.resumePlayback);
+    this.video.addEventListener('stalled', this.resumePlayback);
+    if (typeof globalThis.addEventListener === 'function') {
+      globalThis.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
   }
+
+  private resumePlayback = (): void => {
+    if (!this.active || !this.stream || !this.video.paused) return;
+    void this.video.play().catch(() => {
+      if (this.active) this.onStatus(`${this.label} playback is paused. Retry camera access to resume it.`, true);
+    });
+  };
+
+  private handleVisibilityChange = (): void => {
+    if (document.visibilityState === 'visible') this.resumePlayback();
+  };
 
   async acquire(owner: string): Promise<CameraLease> {
     if (!owner.trim()) throw new Error('Camera lease owner must not be empty.');
@@ -63,7 +80,15 @@ export class CameraSource {
     if (existing) return existing;
     const acquisition: Promise<CameraLease> = this.openCamera().then((stream) => {
       if (this.leases.get(owner) !== acquisition) throw new Error('Camera lease cancelled.');
-      return { stream, release: () => this.releaseLease(owner) };
+      let released = false;
+      return {
+        stream,
+        release: () => {
+          if (released) return;
+          released = true;
+          this.releaseLease(owner, acquisition);
+        },
+      };
     }).catch((error: unknown) => {
       if (this.leases.get(owner) === acquisition) this.leases.delete(owner);
       throw error;
@@ -72,13 +97,17 @@ export class CameraSource {
     return acquisition;
   }
 
-  private releaseLease(owner: CameraOwner): void {
+  private releaseLease(owner: CameraOwner, expected?: Promise<CameraLease>): void {
+    if (expected && this.leases.get(owner) !== expected) return;
     if (!this.leases.delete(owner) || this.leases.size > 0) return;
     this.stopCamera('Camera off.');
   }
 
   private async openCamera(): Promise<MediaStream> {
-    if (this.active && this.stream) return this.stream;
+    if (this.active && this.stream) {
+      if (this.video.paused) await this.video.play();
+      return this.stream;
+    }
     if (this.starting) return this.starting;
     const generation = ++this.generation;
     const request = this.startCamera(generation);
@@ -126,7 +155,9 @@ export class CameraSource {
       await this.video.play();
       if (generation !== this.generation || this.stream !== stream) throw new Error('Camera request cancelled.');
       this.active = true;
-      this.onStatus(`${this.label} active.`);
+      this.onStatus(this.facingMode === 'unknown'
+        ? `${this.label} active; the browser did not report the selected camera.`
+        : `${this.label} active.`);
       return stream;
     } catch (error) {
       stream?.getTracks().forEach((track) => track.stop());

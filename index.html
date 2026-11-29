@@ -85,10 +85,6 @@
       </div>
 
       <div id="toast" class="toast glass" role="status" aria-live="polite"></div>
-      <div id="gaze-reticle" class="gaze-reticle"><span></span></div>
-      <div id="gaze-reticle-right" class="gaze-reticle gaze-right"><span></span></div>
-      <div id="gaze-progress" class="gaze-progress"></div>
-      <div id="gaze-progress-right" class="gaze-progress gaze-right"></div>
       <div id="hand-cursor" class="hand-cursor hidden" aria-hidden="true"><span></span><i></i></div>
       <canvas id="hand-layer" class="hand-layer" aria-hidden="true"></canvas>
 
@@ -170,10 +166,10 @@
         <p id="spatial-note" class="settings-note">Camera mode estimates relative motion, not metric depth. Gyroscope-only tracking cannot preserve permanent position. Full mode needs a calibrated local LiDAR companion; VR stays available when analysis is off.</p>
         <div class="settings-divider"></div>
         <span class="eyebrow">CARDBOARD VR</span>
-        <label class="setting-row"><span>Eye separation <output id="ipd-output">64 mm</output></span><input id="ipd-range" type="range" min="50" max="80" step="1" value="64" /></label>
+        <label class="setting-row"><span>Eye separation <output id="ipd-output">60 mm</output></span><input id="ipd-range" type="range" min="50" max="80" step="1" value="60" /></label>
         <label class="setting-row"><span>Screen distance <output id="distance-output">6.0 m</output></span><input id="distance-range" type="range" min="3" max="12" step="0.5" value="6" /></label>
         <label class="setting-row"><span>Field of view <output id="fov-output">70°</output></span><input id="fov-range" type="range" min="50" max="100" step="1" value="70" /></label>
-        <label class="setting-row"><span>Lens correction <output id="distortion-output">0.08</output></span><input id="distortion-range" type="range" min="0" max="0.3" step="0.01" value="0.08" /></label>
+        <label class="setting-row"><span>Lens correction <output id="distortion-output">0.441</output></span><input id="distortion-range" type="range" min="0" max="0.6" step="0.001" value="0.441" /></label>
         <button id="surround-button" class="secondary-button full" type="button">Arrange windows around me</button>
         <button id="anchor-button" class="secondary-button full" type="button">Anchor / release focused window</button>
         <button id="calibrate-button" class="secondary-button full" type="button">Recalibrate orientation</button>
@@ -189,7 +185,7 @@
 
       <div id="vr-hud" class="vr-hud">
         <button id="vr-exit" class="vr-exit glass" type="button">Exit VR</button>
-        <div class="vr-hud-label">CARDBOARD MODE <span>•</span> GAZE + DWELL ENABLED</div>
+        <div class="vr-hud-label">CARDBOARD MODE <span>•</span> HAND-ONLY CONTROL</div>
       </div>
 
       <div id="modal-backdrop" class="modal-backdrop">
