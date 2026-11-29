@@ -1,4 +1,6 @@
 import type { ScanPoint, ScanRecord } from '../types';
+import { drawCameraFrame } from '../core/cameraFrame';
+import { normalizeSourceAngle } from '../core/cameraPresentation';
 
 export interface Feature {
   x: number;
@@ -85,6 +87,7 @@ export class SpatialScanner {
   private lastCapture = 0;
   private width = 0;
   private height = 0;
+  private sourceAngle = -1;
 
   scanning = false;
 
@@ -114,12 +117,18 @@ export class SpatialScanner {
     this.points = [];
   }
 
-  capture(video: HTMLVideoElement): ScanStats {
+  capture(video: HTMLVideoElement, sourceAngle = 0): ScanStats {
     if (!this.scanning || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return { ...EMPTY_STATS, points: this.points.length };
+    sourceAngle = normalizeSourceAngle(sourceAngle);
+    if (sourceAngle !== this.sourceAngle) {
+      this.start();
+      this.sourceAngle = sourceAngle;
+    }
     const now = performance.now();
     if (now - this.lastCapture < 140) return { ...EMPTY_STATS, points: this.points.length };
     this.lastCapture = now;
-    this.context.drawImage(video, 0, 0, this.canvas.width, this.canvas.height);
+    this.context.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    drawCameraFrame(this.context, video, video.videoWidth, video.videoHeight, 0, 0, this.canvas.width, this.canvas.height, 'contain', sourceAngle);
     const pixels = this.context.getImageData(0, 0, this.canvas.width, this.canvas.height).data;
     this.width = this.canvas.width;
     this.height = this.canvas.height;

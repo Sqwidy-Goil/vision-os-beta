@@ -146,7 +146,7 @@ export class SpatialHands {
     camera: CameraDimensions,
     fov: number,
     fit: CameraFit = 'cover',
-    screenAngle = 0,
+    sourceAngle = 0,
     mirror = true,
   ): void {
     if (!frame?.hands.length || !this.handRigs.length) {
@@ -160,7 +160,7 @@ export class SpatialHands {
       const rig = this.handRigs[visibleHands];
       const points = observation.landmarks.map((point) => {
         if ((point.visibility ?? 1) < 0.2) return null;
-        const mapped = mapCameraLandmarkToViewport(point, camera, viewport, fit, screenAngle, mirror);
+        const mapped = mapCameraLandmarkToViewport(point, camera, viewport, fit, sourceAngle, mirror);
         if (!mapped) return null;
         const depth = Math.max(-0.14, Math.min(0.14, (point.z ?? 0) * 0.35));
         return new Vector3(

@@ -139,7 +139,7 @@ export class StereoRenderer {
     this.rightCamera.updateProjectionMatrix();
   }
 
-  render(scene: Scene, position: Vector3, orientation: Quaternion, background: Scene | null = null): void {
+  updateCameras(position: Vector3, orientation: Quaternion): void {
     const [left, right] = eyeCameraPositions(this.ipdMillimeters);
     this.leftCamera.position.set(left, 0, 0).applyQuaternion(orientation).add(position);
     this.rightCamera.position.set(right, 0, 0).applyQuaternion(orientation).add(position);
@@ -147,6 +147,10 @@ export class StereoRenderer {
     this.rightCamera.quaternion.copy(orientation);
     this.leftCamera.updateMatrixWorld();
     this.rightCamera.updateMatrixWorld();
+  }
+
+  render(scene: Scene, position: Vector3, orientation: Quaternion, background: Scene | null = null): void {
+    this.updateCameras(position, orientation);
 
     const autoClear = this.renderer.autoClear;
     this.renderer.setScissorTest(false);

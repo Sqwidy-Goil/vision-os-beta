@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RearCamera } from '../src/core/camera';
+import { drawCameraFrame } from '../src/core/cameraFrame';
 
 class VideoStub {
   playsInline = false;
@@ -23,6 +24,25 @@ function createStream(facingMode = 'environment') {
   } as unknown as MediaStream;
   return { stream, track };
 }
+
+describe('camera frame drawing', () => {
+  it('rotates and contains a landscape source without anisotropic stretching', () => {
+    const context = {
+      save: vi.fn(),
+      translate: vi.fn(),
+      scale: vi.fn(),
+      rotate: vi.fn(),
+      drawImage: vi.fn(),
+      restore: vi.fn(),
+    };
+    const source = {} as CanvasImageSource;
+    drawCameraFrame(context as unknown as CanvasRenderingContext2D, source, 1280, 720, 0, 0, 844, 390, 'contain', 90);
+
+    expect(context.rotate).toHaveBeenCalledWith(-Math.PI / 2);
+    expect(context.scale).not.toHaveBeenCalled();
+    expect(context.drawImage).toHaveBeenCalledWith(source, -195, -109.6875, 390, 219.375);
+  });
+});
 
 describe('RearCamera leases', () => {
   let video: VideoStub;

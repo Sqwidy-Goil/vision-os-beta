@@ -165,6 +165,21 @@ describe('MotionController gyro samples', () => {
     expect(motion.gyroEnabled).toBe(true);
   });
 
+  it('does not reactivate motion when a permission request finishes after disable', async () => {
+    let grantOrientation: ((value: 'granted') => void) | undefined;
+    const orientationRequest = vi.fn(() => new Promise<'granted'>((resolve) => { grantOrientation = resolve; }));
+    vi.stubGlobal('DeviceOrientationEvent', class { static requestPermission = orientationRequest; });
+    const addListener = vi.spyOn(globalThis, 'addEventListener');
+    const motion = createMotion();
+
+    const enabling = motion.enable();
+    motion.disable();
+    grantOrientation?.('granted');
+    await expect(enabling).resolves.toBe(false);
+    expect(motion.enabled).toBe(false);
+    expect(addListener.mock.calls.some(([type]) => type === 'deviceorientation')).toBe(false);
+  });
+
   it('keeps orientation enabled when optional gyro permission is denied', async () => {
     const motionRequest = vi.fn().mockResolvedValue('denied');
     vi.stubGlobal('DeviceMotionEvent', class { static requestPermission = motionRequest; });

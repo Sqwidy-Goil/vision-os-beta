@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { PerspectiveCamera, Raycaster, Vector2 } from 'three';
+import { viewportPointToNdc } from '../src/core/cameraPresentation';
 import { eyeCameraPositions, undoLensDistortion } from '../src/spatial/stereo';
 
 describe('stereo eye cameras', () => {
@@ -11,6 +13,27 @@ describe('stereo eye cameras', () => {
 
   it('handles invalid negative separation safely', () => {
     expect(eyeCameraPositions(-10)).toEqual([0, 0]);
+  });
+
+  it('maps tracked left-eye pixels to an undistorted left-camera ray', () => {
+    const eyeWidth = 390;
+    const height = 844;
+    const camera = new PerspectiveCamera(70, eyeWidth / height, 0.05, 100);
+    camera.position.set(eyeCameraPositions(64)[0], 0, 0);
+    camera.updateMatrixWorld();
+    const point = viewportPointToNdc({ x: eyeWidth * 0.75, y: height * 0.25 }, { width: eyeWidth, height });
+    expect(point).toEqual({ x: 0.5, y: 0.5 });
+    if (!point) return;
+    const raycaster = new Raycaster();
+    raycaster.setFromCamera(new Vector2(point.x, point.y), camera);
+    expect(raycaster.ray.origin.x).toBeCloseTo(-0.032);
+    expect(raycaster.ray.direction.x).toBeGreaterThan(0);
+    expect(raycaster.ray.direction.y).toBeGreaterThan(0);
+  });
+
+  it('rejects invalid viewport coordinates before creating a hand ray', () => {
+    expect(viewportPointToNdc({ x: 10, y: Number.NaN }, { width: 390, height: 844 })).toBeNull();
+    expect(viewportPointToNdc({ x: 10, y: 10 }, { width: 0, height: 844 })).toBeNull();
   });
 
   it('inverts lens distortion for centered and off-center pointer rays', () => {

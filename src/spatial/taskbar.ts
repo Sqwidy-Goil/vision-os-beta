@@ -70,7 +70,7 @@ export const TASKBAR_CANVAS_WIDTH = 2048;
 export const TASKBAR_CANVAS_HEIGHT = 256;
 export const TASKBAR_WIDTH = 4.4;
 export const TASKBAR_HEIGHT = TASKBAR_WIDTH * TASKBAR_CANVAS_HEIGHT / TASKBAR_CANVAS_WIDTH;
-export const TASKBAR_ITEM_SLOTS = 8;
+export const TASKBAR_ITEM_SLOTS = 9;
 
 const FOLLOW_OFFSET = new Vector3(0, -1.35, -6);
 const CURVE_DEPTH = 0.14;
@@ -207,6 +207,8 @@ export class SpatialTaskbar {
     cameraQuaternion?: Quaternion | null,
     delta = 1 / 60,
     vrActive = this.vrActive,
+    verticalFov = 70,
+    aspect = 1,
   ): void {
     const vrActiveChanged = this.vrActive !== Boolean(vrActive);
     this.vrActive = Boolean(vrActive);
@@ -241,6 +243,19 @@ export class SpatialTaskbar {
         }
         this.group.updateMatrixWorld();
       }
+    }
+    if (this.vrActive) {
+      const distance = this.hasCameraPosition ? Math.max(0.1, this.lastCameraPosition.distanceTo(this.group.position)) : 6;
+      const halfHeight = Math.tan(Math.max(20, Math.min(110, finite(verticalFov, 70))) * Math.PI / 360) * distance;
+      const halfWidth = halfHeight * Math.max(0.05, finite(aspect, 1));
+      const fit = Math.min(
+        1,
+        halfWidth * 0.92 / (TASKBAR_WIDTH * 0.5),
+        halfHeight * 0.32 / (TASKBAR_HEIGHT * 0.5),
+      );
+      this.surface.scale.setScalar(Math.max(0.02, fit));
+    } else {
+      this.surface.scale.setScalar(1);
     }
     if (vrActiveChanged) this.dirty = true;
   }
@@ -340,6 +355,14 @@ export class SpatialTaskbar {
   setVisible(visible: boolean): void {
     this.group.visible = visible;
     this.dirty = true;
+  }
+
+  resetNavigation(): void {
+    this.section = 'main';
+    this.page = 0;
+    this.hoveredId = null;
+    this.dirty = true;
+    this.render();
   }
 
   setGlassTransparency(): void {
@@ -504,6 +527,7 @@ export class SpatialTaskbar {
     if (this.section === 'controls') {
       return [
         { id: 'home', label: 'Home', icon: '⌂', color: '#c5d2e4', action: { type: 'section', section: 'main' } },
+        { id: 'exit', label: 'Exit VR', icon: '×', color: '#ffb3bc', action: { type: 'command', command: 'exit' } },
         { id: 'keyboard', label: 'Keyboard', icon: '⌨', color: '#dce7f7', action: { type: 'command', command: 'keyboard' } },
         { id: 'settings', label: 'Settings', icon: '⚙', color: '#c7d5e8', action: { type: 'command', command: 'settings' } },
         { id: 'anchor', label: 'Bar World', icon: '◆', color: '#c9f7e7', action: { type: 'command', command: 'anchor' } },
@@ -513,7 +537,6 @@ export class SpatialTaskbar {
         { id: 'show', label: 'Show', icon: '□', color: '#b7f8de', action: { type: 'command', command: 'show' } },
         { id: 'mode-cycle', label: 'Window mode', icon: '⟳', color: '#b7f8de', action: { type: 'command', command: 'mode-cycle' } },
         this.applicationItem('windows', 'Windows', '▣', '#aebaff'),
-        { id: 'exit', label: 'Exit VR', icon: '×', color: '#ffb3bc', action: { type: 'command', command: 'exit' } },
         this.applicationItem('environments', 'Space', '◎', '#78f0d0'),
         { id: 'hands', label: 'Hands', icon: '✋', color: '#7cf5c8', action: { type: 'command', command: 'hands' } },
         { id: 'guide', label: 'Guide', icon: '?', color: '#ffe0aa', action: { type: 'command', command: 'guide' } },
@@ -536,6 +559,7 @@ export class SpatialTaskbar {
     }
     return [
       { id: 'home', label: 'Home', icon: '⌂', color: '#c5d2e4', action: { type: 'section', section: 'main' } },
+      { id: 'exit', label: 'Exit VR', icon: '×', color: '#ffb3bc', action: { type: 'command', command: 'exit' } },
       this.applicationItem('browser', 'Internet', '◉', '#75e7ff'),
       this.applicationItem('youtube', 'YouTube', '▶', '#ff8f9d'),
       this.applicationItem('spotify', 'Spotify', '♫', '#ffd28a', 'music'),
@@ -544,7 +568,6 @@ export class SpatialTaskbar {
       this.applicationItem('settings', 'Settings', '⚙', '#c7d5e8'),
       { id: 'apps', label: 'Applications', icon: '▦', color: '#c5d2e4', action: { type: 'section', section: 'apps' } },
       { id: 'controls', label: 'Controls', icon: '⚙', color: '#c7d5e8', action: { type: 'section', section: 'controls' } },
-      { id: 'exit', label: 'Exit VR', icon: '×', color: '#ffb3bc', action: { type: 'command', command: 'exit' } },
     ];
   }
 

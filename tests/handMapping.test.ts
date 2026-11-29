@@ -108,6 +108,17 @@ describe('mirrored cover camera mapping', () => {
     expect(mapCameraLandmarkToViewport({ x: 1, y: 1 }, camera, viewport)?.x).toBeCloseTo(-42.375);
   });
 
+  it('maps already-oriented inference landmarks without applying source rotation twice', () => {
+    const rawCamera = { width: 1280, height: 720 };
+    const orientedCamera = { width: 720, height: 1280 };
+    const viewport = { width: 844, height: 390 };
+    const rawPoint = { x: 0.2, y: 0.7 };
+    const orientedPoint = { x: 0.5 + (rawPoint.y - 0.5), y: 0.5 - (rawPoint.x - 0.5) };
+
+    expect(mapCameraLandmarkToViewport(orientedPoint, orientedCamera, viewport, 'contain', 0, false))
+      .toEqual(mapCameraLandmarkToViewport(rawPoint, rawCamera, viewport, 'contain', 90, false));
+  });
+
   it('returns null for invalid source or viewport dimensions', () => {
     const valid = { width: 1280, height: 720 };
     const invalidSizes = [

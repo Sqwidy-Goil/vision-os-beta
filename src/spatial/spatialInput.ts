@@ -1,4 +1,4 @@
-import { CanvasTexture, DoubleSide, Group, LinearFilter, Mesh, MeshBasicMaterial, PlaneGeometry, Quaternion, SRGBColorSpace } from 'three';
+import { CanvasTexture, DoubleSide, Group, LinearFilter, Mesh, MeshBasicMaterial, PlaneGeometry, Quaternion, SRGBColorSpace, Vector3 } from 'three';
 import { applyKeyboardCase, backspaceText, replaceTextSelection, type TextSelection } from '../core/virtualKeyboard';
 import { uiSound } from '../core/uiSound';
 import type { TextRequestOptions } from '../types';
@@ -118,13 +118,14 @@ export class SpatialInput {
     }).then((value) => value !== null);
   }
 
-  update(cameraQuaternion: Quaternion, distanceScale: number): void {
+  update(cameraQuaternion: Quaternion, distanceScale: number, cameraPosition?: Vector3): void {
     if (!this.request) {
       this.group.visible = false;
       return;
     }
     this.group.visible = true;
     this.group.position.set(0, 0.08, -5.2 * distanceScale).applyQuaternion(cameraQuaternion);
+    if (cameraPosition) this.group.position.add(cameraPosition);
     this.group.quaternion.copy(cameraQuaternion);
     this.group.updateMatrixWorld();
   }

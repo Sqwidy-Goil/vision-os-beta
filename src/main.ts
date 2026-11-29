@@ -34,7 +34,9 @@ const modalBackdrop = element('modal-backdrop');
 const modalContent = element('modal-content');
 const modalTitle = element('modal-title');
 const gazeReticle = element('gaze-reticle');
+const gazeReticleRight = element('gaze-reticle-right');
 const gazeProgress = element('gaze-progress');
+const gazeProgressRight = element('gaze-progress-right');
 const handCursor = element('hand-cursor');
 const handsButton = element<HTMLButtonElement>('hands-button');
 let settings = loadSettings();
@@ -43,6 +45,7 @@ uiSound.configure(settings);
 applyInterfacePalette(settings.palette);
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let vrActive = false;
+let vrGeneration = 0;
 let handsActive = false;
 let handsBusy = false;
 let handCameraOwned = false;
@@ -354,7 +357,6 @@ async function toggleHandControls(): Promise<void> {
       return;
     }
     syncHandControls(true);
-    void armTracker.enable();
     notify('Hands active. Point and pinch to activate; use two hands over a window to pinch-resize it.');
   } catch {
     disableHandControls();
@@ -797,6 +799,7 @@ function syncSettingsControls(): void {
   element<HTMLInputElement>('window-scale-range').value = String(settings.defaultWindowScale);
   element<HTMLInputElement>('environment-exposure-range').value = String(settings.environmentExposure);
   element<HTMLInputElement>('hand-smoothing-range').value = String(settings.handSmoothing);
+  element<HTMLSelectElement>('camera-rotation-select').value = String(settings.cameraRotation);
   element<HTMLInputElement>('dwell-time-range').value = String(settings.dwellTime);
   element<HTMLSelectElement>('head-lock-select').value = String(settings.headLockDefault);
   element<HTMLSelectElement>('keyboard-layout-select').value = settings.keyboardLayout;
@@ -948,7 +951,7 @@ function showControlsGuide(): void {
       'Pinch a title bar, rotate control, or resize corner and keep holding to drag. Open the pinch while holding the resize corner to scale with one hand.',
       'Bring two hands together, pinch both, then spread their index fingertips over a window to resize it. Lower either hand to finish.',
       'Pinch empty space in a 360 panorama and drag to turn it. Use a window’s Anchor control to preserve its current world pose.',
-      'Hands and tracked arms render above every 2D interface. Pose arms load separately; if unavailable, a clearly estimated forearm is drawn from the real wrist.',
+      'Detailed 3D hands include the model forearm. The wrist follows the detected hand; the elbow is not measured.',
       'Use Library to prepare local media and the curved French AZERTY keyboard for real text fields. Anchor preserves the focused window’s current world pose.',
     ]],
     ['Spatial space and Cardboard', [
@@ -1062,7 +1065,9 @@ const scene: SpatialScene = new SpatialScene(canvas, element('dom-layer'), motio
   onWindowsChanged,
   onGazeProgress: (progress, active) => {
     gazeProgress.style.setProperty('--gaze', `${progress * 360}deg`);
+    gazeProgressRight.style.setProperty('--gaze', `${progress * 360}deg`);
     gazeReticle.style.opacity = active ? '1' : '0.55';
+    gazeReticleRight.style.opacity = active ? '1' : '0.55';
   },
   onHandFrame: updateHandFrame,
   activateDomElement,
@@ -1110,10 +1115,15 @@ type LockableScreenOrientation = ScreenOrientation & {
   unlock?: () => void;
 };
 
-async function requestVrLandscape(): Promise<void> {
+async function requestVrLandscape(generation: number): Promise<void> {
+  const current = (): boolean => vrActive && generation === vrGeneration;
   try {
     if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
       await document.documentElement.requestFullscreen();
+      if (!current()) {
+        if (document.fullscreenElement) await document.exitFullscreen().catch(() => undefined);
+        return;
+      }
       vrFullscreenEntered = true;
     }
   } catch {
@@ -1123,6 +1133,10 @@ async function requestVrLandscape(): Promise<void> {
     const orientation = screen.orientation as LockableScreenOrientation | undefined;
     if (orientation?.lock) {
       await orientation.lock('landscape');
+      if (!current()) {
+        orientation.unlock?.();
+        return;
+      }
       vrOrientationLocked = true;
     }
   } catch {
@@ -1138,6 +1152,8 @@ function releaseVrLandscape(): void {
 }
 
 function setVrActive(active: boolean): void {
+  if (vrActive === active) return;
+  const generation = ++vrGeneration;
   vrActive = active;
   uiSound.play(active ? 'open' : 'close');
   document.body.classList.toggle('vr-mode', active);
@@ -1150,13 +1166,20 @@ function setVrActive(active: boolean): void {
     toggleSettings(false);
     closeKeyboard();
     closeUtility();
-    void requestVrLandscape();
+    if (modalBackdrop.classList.contains('open')) closeModal();
+    void requestVrLandscape(generation);
     void motion.enable({ gyro: settings.spatialMode !== 'off' }).then((enabled) => {
+      if (!vrActive || generation !== vrGeneration) return;
       if (enabled && settings.spatialMode !== 'off') void setSpatialMode(settings.spatialMode, true);
     }).catch(() => undefined);
     notify('Cardboard mode active. Spatial taskbar, gaze and enabled hands select controls.');
   } else {
     releaseVrLandscape();
+    spatialModeGeneration += 1;
+    if (spatialCameraOwned) {
+      rearCamera.release('spatial');
+      spatialCameraOwned = false;
+    }
     notify('VR mode exited.');
   }
 }
@@ -1257,6 +1280,8 @@ const environmentExposure = element<HTMLInputElement>('environment-exposure-rang
 environmentExposure.oninput = () => updateSettings({ environmentExposure: Number(environmentExposure.value) });
 const handSmoothing = element<HTMLInputElement>('hand-smoothing-range');
 handSmoothing.oninput = () => updateSettings({ handSmoothing: Number(handSmoothing.value) });
+const cameraRotation = element<HTMLSelectElement>('camera-rotation-select');
+cameraRotation.onchange = () => updateSettings({ cameraRotation: Number(cameraRotation.value) as AppSettings['cameraRotation'] });
 const dwellTime = element<HTMLInputElement>('dwell-time-range');
 dwellTime.oninput = () => updateSettings({ dwellTime: Number(dwellTime.value) });
 const headLock = element<HTMLSelectElement>('head-lock-select');
@@ -1309,9 +1334,18 @@ globalThis.addEventListener('gamepadconnected', refreshDeviceStatus);
 globalThis.addEventListener('gamepaddisconnected', refreshDeviceStatus);
 refreshDeviceStatus();
 
-globalThis.addEventListener('resize', () => {
-  scene.resize();
-});
+let resizeFrame = 0;
+function synchronizeViewport(): void {
+  if (resizeFrame) return;
+  resizeFrame = requestAnimationFrame(() => {
+    resizeFrame = 0;
+    scene.resize();
+  });
+}
+globalThis.addEventListener('resize', synchronizeViewport);
+globalThis.addEventListener('orientationchange', synchronizeViewport);
+globalThis.screen?.orientation?.addEventListener?.('change', synchronizeViewport);
+globalThis.visualViewport?.addEventListener('resize', synchronizeViewport);
 globalThis.addEventListener('pointermove', (event) => {
   const target = event.target;
   if (!(target instanceof Element)) return;
@@ -1352,7 +1386,10 @@ globalThis.addEventListener('keydown', (event) => {
   const key = event.key.toLowerCase();
   if (key === 'l') toggleLauncher();
   else if (key === 'h') void toggleHandControls();
-  else if (key === 'g') showControlsGuide();
+  else if (key === 'g') {
+    if (vrActive) scene.showSpatialGuide();
+    else showControlsGuide();
+  }
   else if (key === 'a') scene.arrangeWindowsSurround();
   else if (key === 'k') toggleKeyboard();
   else if (key === 'p') scene.toggleFocusedWindowPin();

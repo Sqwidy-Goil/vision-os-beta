@@ -86,7 +86,9 @@
 
       <div id="toast" class="toast glass" role="status" aria-live="polite"></div>
       <div id="gaze-reticle" class="gaze-reticle"><span></span></div>
+      <div id="gaze-reticle-right" class="gaze-reticle gaze-right"><span></span></div>
       <div id="gaze-progress" class="gaze-progress"></div>
+      <div id="gaze-progress-right" class="gaze-progress gaze-right"></div>
       <div id="hand-cursor" class="hand-cursor hidden" aria-hidden="true"><span></span><i></i></div>
       <canvas id="hand-layer" class="hand-layer" aria-hidden="true"></canvas>
 
@@ -143,6 +145,8 @@
         <label class="setting-row"><span>Environment exposure <output id="environment-exposure-output">1.00</output></span><input id="environment-exposure-range" type="range" min="0.6" max="1.6" step="0.05" value="1" /></label>
         <label class="setting-row"><span>Hand smoothing <output id="hand-smoothing-output">0.30</output></span><input id="hand-smoothing-range" type="range" min="0" max="0.75" step="0.05" value="0.3" /></label>
         <div class="setting-row"><span>Hand color</span><div id="hand-color-control" class="palette-grid" role="group" aria-label="3D hand color"></div></div>
+        <label class="setting-row"><span>Camera frame rotation</span><select id="camera-rotation-select"><option value="0">0° · default</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></label>
+        <p class="settings-note">If the iPhone rear image appears sideways, change only the camera frame rotation. Screen orientation and gyroscope calibration remain separate.</p>
         <label class="setting-row"><span>Hand activation delay <output id="dwell-time-output">0.9 s</output></span><input id="dwell-time-range" type="range" min="0.4" max="1.6" step="0.1" value="0.9" /></label>
         <label class="setting-row"><span>New window anchoring</span><select id="head-lock-select"><option value="false">World-locked</option><option value="true">Head-locked</option></select></label>
         <label class="setting-row"><span>Keyboard layout</span><select id="keyboard-layout-select"><option value="azerty">French AZERTY</option><option value="qwerty">QWERTY</option></select></label>

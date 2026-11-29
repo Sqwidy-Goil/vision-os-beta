@@ -315,7 +315,9 @@ describe('WindowManager', () => {
     const z = window.state.z;
     expect(manager.maximize(window.state.id)).toBe(true);
     expect(manager.list()[0].maximized).toBe(true);
-    expect(manager.list()[0].restore).toEqual(original);
+    expect(manager.list()[0].restore?.position).toEqual(original.position);
+    expect(manager.list()[0].restore?.size).toEqual(original.size);
+    expectQuaternion(manager.list()[0].restore!.quaternion, original.quaternion);
     expect(manager.list()[0].size).toEqual({ width: 5.6, height: 3.5 });
     expect(manager.restoreMaximized(window.state.id)).toBe(true);
     const restored = manager.list()[0];

@@ -1,5 +1,7 @@
 import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
 import type { NormalizedLandmark } from '@mediapipe/tasks-vision';
+import { RotatedVideoFrame } from '../core/cameraFrame';
+import { normalizeSourceAngle } from '../core/cameraPresentation';
 
 const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
 
@@ -11,6 +13,8 @@ export class ArmTracker {
   private lastDetectionTime = 0;
   private generation = 0;
   private disposed = false;
+  private readonly rotatedFrame = new RotatedVideoFrame();
+  private lastSourceAngle = 0;
   active = false;
   lastResult: NormalizedLandmark[] = [];
 
@@ -38,7 +42,7 @@ export class ArmTracker {
   }
 
   private async load(generation: number): Promise<void> {
-    const vision = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm');
+    const vision = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35/wasm');
     const options = {
       runningMode: 'VIDEO' as const,
       numPoses: 1,
@@ -74,14 +78,22 @@ export class ArmTracker {
     this.lastResult = [];
   }
 
-  detect(video: HTMLVideoElement, now: number): NormalizedLandmark[] {
+  detect(video: HTMLVideoElement, now: number, sourceAngle = 0): NormalizedLandmark[] {
     if (!this.active || !this.landmarker || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return [];
+    sourceAngle = normalizeSourceAngle(sourceAngle);
+    if (sourceAngle !== this.lastSourceAngle) {
+      this.lastSourceAngle = sourceAngle;
+      this.lastVideoTime = -1;
+      this.lastResult = [];
+    }
     if (now - this.lastDetectionTime < 90 || video.currentTime === this.lastVideoTime) return this.lastResult;
     this.lastDetectionTime = now;
     if (video.currentTime < this.lastVideoTime) this.lastVideoTime = -1;
     this.lastVideoTime = video.currentTime;
     try {
-      const result = this.landmarker.detectForVideo(video, now);
+      const rotated = sourceAngle === 0 ? null : this.rotatedFrame.get(video, sourceAngle);
+      if (sourceAngle !== 0 && !rotated) return this.lastResult;
+      const result = this.landmarker.detectForVideo(rotated?.canvas ?? video, now);
       this.lastResult = result.landmarks[0] ?? [];
     } catch (error) {
       this.active = false;

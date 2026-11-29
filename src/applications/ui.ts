@@ -1,6 +1,7 @@
 import { ellipsis, fillRoundedRect, roundedRect } from '../spatial/canvasUi';
 import { uiSound } from '../core/uiSound';
-import { calculateCameraPresentation, currentScreenAngle, type CameraFit } from '../core/cameraPresentation';
+import { calculateCameraPresentation, type CameraFit } from '../core/cameraPresentation';
+import { drawCameraFrame } from '../core/cameraFrame';
 
 export interface CanvasAction {
   x: number;
@@ -44,10 +45,10 @@ export function actionAt(actions: CanvasAction[], x: number, y: number): boolean
   return true;
 }
 
-export function videoCoverTransform(video: HTMLVideoElement, x: number, y: number, width: number, height: number, fit: CameraFit = 'cover', screenAngle = 0): { scale: number; offsetX: number; offsetY: number; sourceWidth: number; sourceHeight: number; angle: number } {
+export function videoCoverTransform(video: HTMLVideoElement, x: number, y: number, width: number, height: number, fit: CameraFit = 'cover', sourceAngle = 0): { scale: number; offsetX: number; offsetY: number; sourceWidth: number; sourceHeight: number; angle: number } {
   const sourceWidth = video.videoWidth || 1;
   const sourceHeight = video.videoHeight || 1;
-  const presentation = calculateCameraPresentation({ width: sourceWidth, height: sourceHeight }, { width, height }, fit, screenAngle)!;
+  const presentation = calculateCameraPresentation({ width: sourceWidth, height: sourceHeight }, { width, height }, fit, sourceAngle)!;
   return {
     scale: presentation.scale,
     offsetX: x + presentation.offsetX,
@@ -58,19 +59,13 @@ export function videoCoverTransform(video: HTMLVideoElement, x: number, y: numbe
   };
 }
 
-function drawVideo(context: CanvasRenderingContext2D, video: HTMLVideoElement, x: number, y: number, width: number, height: number, fit: CameraFit, mirror: boolean, screenAngle: number, rounded: boolean): void {
+function drawVideo(context: CanvasRenderingContext2D, video: HTMLVideoElement, x: number, y: number, width: number, height: number, fit: CameraFit, mirror: boolean, sourceAngle: number, rounded: boolean): void {
   if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
-  const transform = videoCoverTransform(video, x, y, width, height, fit, screenAngle);
-  const drawWidth = transform.sourceWidth * transform.scale;
-  const drawHeight = transform.sourceHeight * transform.scale;
   context.save();
   if (rounded) roundedRect(context, x, y, width, height, 15);
   else context.rect(x, y, width, height);
   context.clip();
-  context.translate(x + width / 2, y + height / 2);
-  if (mirror) context.scale(-1, 1);
-  context.rotate(transform.angle);
-  context.drawImage(video, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight);
+  drawCameraFrame(context, video, video.videoWidth || 1, video.videoHeight || 1, x, y, width, height, fit, sourceAngle, mirror);
   context.restore();
 }
 
@@ -78,8 +73,8 @@ export function drawVideoCover(context: CanvasRenderingContext2D, video: HTMLVid
   drawVideo(context, video, x, y, width, height, 'cover', false, 0, true);
 }
 
-export function drawVideoContain(context: CanvasRenderingContext2D, video: HTMLVideoElement, x: number, y: number, width: number, height: number): void {
-  drawVideo(context, video, x, y, width, height, 'contain', false, currentScreenAngle(), false);
+export function drawVideoContain(context: CanvasRenderingContext2D, video: HTMLVideoElement, x: number, y: number, width: number, height: number, sourceAngle = 0): void {
+  drawVideo(context, video, x, y, width, height, 'contain', false, sourceAngle, false);
 }
 
 export function drawImageCover(context: CanvasRenderingContext2D, image: HTMLImageElement, x: number, y: number, width: number, height: number): void {

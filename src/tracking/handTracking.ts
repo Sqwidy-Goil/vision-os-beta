@@ -1,5 +1,7 @@
 import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
 import type { NormalizedLandmark } from '@mediapipe/tasks-vision';
+import { RotatedVideoFrame } from '../core/cameraFrame';
+import { normalizeSourceAngle } from '../core/cameraPresentation';
 import { applyPinchHysteresis } from './handMapping';
 
 export type Handedness = 'Left' | 'Right' | 'Unknown';
@@ -121,6 +123,8 @@ export class HandTracker {
   private generation = 0;
   private disposed = false;
   private readonly observations = new HandObservationTracker();
+  private readonly rotatedFrame = new RotatedVideoFrame();
+  private lastSourceAngle = 0;
   active = false;
   lastResult: HandTrackingResult = emptyResult();
 
@@ -163,7 +167,7 @@ export class HandTracker {
   }
 
   private async load(generation: number): Promise<void> {
-    const vision = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm');
+    const vision = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35/wasm');
     const options = {
       runningMode: 'VIDEO' as const,
       numHands: 2,
@@ -202,8 +206,15 @@ export class HandTracker {
     this.onStatus('Hand tracking off.');
   }
 
-  detect(video: HTMLVideoElement): HandTrackingResult {
+  detect(video: HTMLVideoElement, sourceAngle = 0): HandTrackingResult {
     if (!this.active || !this.landmarker || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return this.lastResult;
+    sourceAngle = normalizeSourceAngle(sourceAngle);
+    if (sourceAngle !== this.lastSourceAngle) {
+      this.lastSourceAngle = sourceAngle;
+      this.lastVideoTime = -1;
+      this.observations.reset();
+      this.lastResult = emptyResult();
+    }
     if (video.currentTime < this.lastVideoTime) this.lastVideoTime = -1;
     if (video.currentTime === this.lastVideoTime) return this.lastResult;
     this.lastVideoTime = video.currentTime;
@@ -214,13 +225,18 @@ export class HandTracker {
     this.lastInferenceTimestamp = timestamp;
     const started = now;
     try {
-      const result = this.landmarker.detectForVideo(video, timestamp);
+      const rotated = sourceAngle === 0 ? null : this.rotatedFrame.get(video, sourceAngle);
+      if (sourceAngle !== 0 && !rotated) return this.lastResult;
+      const input = rotated?.canvas ?? video;
+      const sourceWidth = rotated?.width ?? video.videoWidth ?? 1;
+      const sourceHeight = rotated?.height ?? video.videoHeight ?? 1;
+      const result = this.landmarker.detectForVideo(input, timestamp);
       this.minDetectionInterval = Math.min(250, Math.max(80, (performance.now() - started) * 1.5));
       const hands = this.observations.update(
         result.landmarks,
         result.handednesses,
-        video.videoWidth || 1,
-        video.videoHeight || 1,
+        sourceWidth,
+        sourceHeight,
       );
       const pinchDistances = hands.map((hand) => hand.pinchDistance);
       this.lastResult = {

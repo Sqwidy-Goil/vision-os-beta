@@ -3,8 +3,8 @@ import { storage } from '../core/storage';
 import { SpatialScanner, type ScanStats } from '../services/scanner';
 import { drawEmptyState, fillRoundedRect, roundedRect } from '../spatial/canvasUi';
 import { actionAt, drawButton, drawVideoContain, type CanvasAction } from './ui';
-import { currentScreenAngle } from '../core/cameraPresentation';
 import { mapCameraLandmarkToViewport } from '../tracking/handMapping';
+import { orientCameraDimensions } from '../core/cameraPresentation';
 
 const HAND_CONNECTIONS: Array<[number, number]> = [
   [0, 1], [1, 2], [2, 3], [3, 4],
@@ -28,15 +28,14 @@ export function createCameraApp(context: ApplicationContext): ApplicationInstanc
       const preview = { x: 16, y: 14, width: width - 32, height: height - 82 };
       fillRoundedRect(ctx, preview.x, preview.y, preview.width, preview.height, 16, '#050c16');
       if (context.rearCamera.ready) {
-        drawVideoContain(ctx, context.rearCamera.video, preview.x, preview.y, preview.width, preview.height);
+        drawVideoContain(ctx, context.rearCamera.video, preview.x, preview.y, preview.width, preview.height, context.getSettings().cameraRotation);
         const result = context.handTracker.lastResult;
         if (showLandmarks && context.handTracker.active && result.landmarks[0]) {
           const landmarks = result.landmarks[0];
-          const camera = { width: context.rearCamera.video.videoWidth || 1, height: context.rearCamera.video.videoHeight || 1 };
+          const camera = orientCameraDimensions({ width: context.rearCamera.video.videoWidth || 1, height: context.rearCamera.video.videoHeight || 1 }, context.getSettings().cameraRotation);
           const viewport = { width: preview.width, height: preview.height };
-          const screenAngle = currentScreenAngle();
           const project = (point: { x: number; y: number }): { x: number; y: number } => {
-            const mapped = mapCameraLandmarkToViewport(point, camera, viewport, 'contain', screenAngle, false);
+            const mapped = mapCameraLandmarkToViewport(point, camera, viewport, 'contain', 0, false);
             return { x: preview.x + (mapped?.x ?? point.x * preview.width), y: preview.y + (mapped?.y ?? point.y * preview.height) };
           };
           ctx.strokeStyle = result.pinching ? '#7cf5c8' : '#75e7ff';
@@ -114,7 +113,7 @@ export function createScannerApp(context: ApplicationContext): ApplicationInstan
     update: () => {
       if (scanner.scanning && context.rearCamera.ready) {
         const start = performance.now();
-        stats = scanner.capture(context.rearCamera.video);
+        stats = scanner.capture(context.rearCamera.video, context.getSettings().cameraRotation);
         context.rearCamera.recordFrameCost(performance.now() - start);
         status = 'Tracking visual features';
       }
@@ -125,7 +124,7 @@ export function createScannerApp(context: ApplicationContext): ApplicationInstan
       const preview = { x: 16, y: 14, width: width - 32, height: height - 104 };
       fillRoundedRect(ctx, preview.x, preview.y, preview.width, preview.height, 16, '#050c16');
       if (context.rearCamera.ready) {
-        drawVideoContain(ctx, context.rearCamera.video, preview.x, preview.y, preview.width, preview.height);
+        drawVideoContain(ctx, context.rearCamera.video, preview.x, preview.y, preview.width, preview.height, context.getSettings().cameraRotation);
         ctx.strokeStyle = scanner.scanning ? '#75e7ff' : 'rgba(255,255,255,.28)';
         ctx.lineWidth = 1;
         ctx.setLineDash([6, 7]);

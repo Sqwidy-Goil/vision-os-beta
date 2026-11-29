@@ -202,11 +202,15 @@ describe('spatial window state', () => {
       z: 5,
     }, 0);
     expect(restored?.maximized).toBe(true);
-    expect(restored?.restore).toEqual(original);
+    expect(restored?.restore?.position).toEqual(original.position);
+    expect(restored?.restore?.size).toEqual(original.size);
+    expectQuaternion(restored!.restore!.quaternion, original.quaternion);
     const roundTrip = restoreWindowState(JSON.parse(JSON.stringify(restored)), 0);
     expect(roundTrip?.schemaVersion).toBe(2);
     expect(roundTrip?.maximized).toBe(true);
-    expect(roundTrip?.restore).toEqual(original);
+    expect(roundTrip?.restore?.position).toEqual(original.position);
+    expect(roundTrip?.restore?.size).toEqual(original.size);
+    expectQuaternion(roundTrip!.restore!.quaternion, original.quaternion);
     expect(roundTrip?.appState).toEqual({ query: 'saved' });
   });
 
@@ -320,7 +324,9 @@ describe('spatial window state', () => {
     const z = window.state.z;
     window.api.maximize();
     expect(window.state.maximized).toBe(true);
-    expect(window.state.restore).toEqual(original);
+    expect(window.state.restore?.position).toEqual(original.position);
+    expect(window.state.restore?.size).toEqual(original.size);
+    expectQuaternion(window.state.restore!.quaternion, original.quaternion);
     expect(window.state.quaternion).toEqual({ x: 0, y: 0, z: 0, w: 1 });
     window.api.maximize();
     expect(window.state.maximized).toBe(false);

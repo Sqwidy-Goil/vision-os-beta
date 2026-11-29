@@ -45,6 +45,7 @@ export class MotionController {
   private latestGyro: GyroSample | null = null;
   private lastGyroTimestamp: number | null = null;
   private gyroPermissionRequest: Promise<string | null> | null = null;
+  private enableGeneration = 0;
   private onGyro: ((sample: GyroSample) => void) | undefined;
 
   enabled = false;
@@ -75,12 +76,14 @@ export class MotionController {
   }
 
   async enable(options: MotionEnableOptions = {}): Promise<boolean> {
+    const generation = ++this.enableGeneration;
     const orientationRequest = this.enabled ? Promise.resolve(true) : this.requestOrientationPermission();
     const gyroRequest = options.gyro && !this.gyroListening
       ? this.requestGyroPermission()
       : Promise.resolve<string | null>(null);
 
     const [orientationGranted, gyroIssue] = await Promise.all([orientationRequest, gyroRequest]);
+    if (generation !== this.enableGeneration) return false;
     if (!orientationGranted) return false;
     if (!this.enabled) {
       this.enabled = true;
@@ -107,6 +110,7 @@ export class MotionController {
   }
 
   disable(): void {
+    this.enableGeneration += 1;
     this.enabled = false;
     if (this.listening) globalThis.removeEventListener('deviceorientation', this.handleOrientation, true);
     if (this.screenListening) {

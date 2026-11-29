@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vision-os-beta-v4';
+const CACHE_NAME = 'vision-os-beta-v5';
 const APP_SHELL = ['./', './index.html', './manifest.webmanifest', './icons/vision.svg', './icons/vision-180.png', './icons/vision-192.png', './icons/vision-512.png', './models/hand-cc0.glb', './environments/venice-360.jpg', './environments/loft-360.jpg', './music/Morning.mp3', './music/Evening.mp3', './music/Late-Night-Radio.mp3', './offline.html'];
 
 self.addEventListener('install', (event) => {

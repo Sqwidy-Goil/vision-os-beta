@@ -379,6 +379,10 @@ export function createSettingsApp(context: ApplicationContext): ApplicationInsta
           const index = HAND_COLORS.findIndex((color) => color.id === settings.handColor);
           context.updateSettings({ handColor: HAND_COLORS[(index + 1) % HAND_COLORS.length].id });
         } },
+        { label: 'Camera frame rotation', value: `${settings.cameraRotation}°`, action: () => {
+          const rotations = [0, 90, 180, 270] as const;
+          context.updateSettings({ cameraRotation: rotations[(rotations.indexOf(settings.cameraRotation) + 1) % rotations.length] });
+        } },
         { label: 'Hand activation delay', value: `${settings.dwellTime.toFixed(1)} s`, action: () => context.updateSettings({ dwellTime: settings.dwellTime >= 1.6 ? 0.4 : settings.dwellTime + 0.1 }) },
         { label: 'Cardboard eye separation', value: `${settings.ipd} mm`, action: () => context.updateSettings({ ipd: settings.ipd >= 78 ? 52 : settings.ipd + 2 }) },
         { label: 'Virtual screen distance', value: `${settings.vrDistance.toFixed(1)} m`, action: () => context.updateSettings({ vrDistance: settings.vrDistance >= 11 ? 3.5 : settings.vrDistance + 0.5 }) },

@@ -280,6 +280,32 @@ describe('SpatialTaskbar registry and actions', () => {
     expect(targetForItem(taskbar, 'browser')?.item.action).toEqual({ type: 'app', appId: 'browser' });
   });
 
+  it('keeps Exit VR on the initial page and resets previous navigation', () => {
+    const taskbar = createTaskbar();
+    expect(activateItem(taskbar, 'exit')).toEqual({ type: 'command', command: 'exit' });
+    activateItem(taskbar, 'next');
+    activateItem(taskbar, 'controls');
+    expect(targetForItem(taskbar, 'exit')).not.toBeNull();
+
+    taskbar.resetNavigation();
+    expect(targetForItem(taskbar, 'apps')).not.toBeNull();
+    expect(targetForItem(taskbar, 'exit')).not.toBeNull();
+  });
+
+  it('fits a narrow stereo eye without changing the world anchor scale', () => {
+    const taskbar = createTaskbar();
+    const anchorPosition = taskbar.group.position.clone();
+    taskbar.update(new Vector3(), new Quaternion(), 1 / 60, true, 70, 0.25);
+    const narrowScale = taskbar.surface.scale.x;
+    expect(narrowScale).toBeGreaterThan(0);
+    expect(narrowScale).toBeLessThan(0.5);
+    expect(taskbar.group.scale.toArray()).toEqual([1, 1, 1]);
+
+    taskbar.update(new Vector3(), new Quaternion(), 1 / 60, true, 70, 1);
+    expect(taskbar.surface.scale.x).toBeGreaterThan(narrowScale);
+    expect(taskbar.group.position.distanceTo(anchorPosition)).toBeLessThan(0.00001);
+  });
+
   it('applies anchor, follow, reposition, visibility, and settings command mappings', () => {
     const taskbar = createTaskbar();
     activateItem(taskbar, 'next');

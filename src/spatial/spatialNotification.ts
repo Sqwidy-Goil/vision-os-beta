@@ -8,6 +8,7 @@ import {
   PlaneGeometry,
   Quaternion,
   SRGBColorSpace,
+  Vector3,
 } from 'three';
 import { fillRoundedRect, roundedRect } from './canvasUi';
 
@@ -56,9 +57,10 @@ export class SpatialNotification {
     this.render();
   }
 
-  update(cameraQuaternion: Quaternion, distanceScale: number, time: number): void {
+  update(cameraQuaternion: Quaternion, distanceScale: number, time: number, cameraPosition?: Vector3): void {
     if (!this.group.visible) return;
     this.group.position.set(0, -0.62, -5.3 * distanceScale).applyQuaternion(cameraQuaternion);
+    if (cameraPosition) this.group.position.add(cameraPosition);
     this.group.quaternion.copy(cameraQuaternion);
     const remaining = this.duration - (time - this.startedAt);
     if (remaining <= 0) {

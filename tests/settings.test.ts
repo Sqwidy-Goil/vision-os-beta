@@ -63,6 +63,14 @@ describe('settings validation', () => {
     expect(sanitizeSettings({ handColor: 'blue' }).handColor).toBe('beige');
   });
 
+  it('accepts only known camera frame rotations', () => {
+    for (const cameraRotation of [0, 90, 180, 270] as const) {
+      expect(sanitizeSettings({ cameraRotation }).cameraRotation).toBe(cameraRotation);
+    }
+    expect(sanitizeSettings({ cameraRotation: 45 }).cameraRotation).toBe(DEFAULT_SETTINGS.cameraRotation);
+    expect(sanitizeSettings({ cameraRotation: '90' }).cameraRotation).toBe(DEFAULT_SETTINGS.cameraRotation);
+  });
+
   it('migrates removed procedural environments to a real panorama', () => {
     for (const environment of ['aurora', 'studio', 'cyber', 'void']) {
       expect(sanitizeSettings({ environment }).environment).toBe(DEFAULT_SETTINGS.environment);

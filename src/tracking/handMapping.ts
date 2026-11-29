@@ -15,10 +15,10 @@ export function mapCameraLandmarkToViewport(
   camera: CameraDimensions,
   viewport: CameraDimensions,
   fit: CameraFit = 'cover',
-  screenAngle = 0,
+  sourceAngle = 0,
   mirror = true,
 ): ViewportPoint | null {
-  const presentation = calculateCameraPresentation(camera, viewport, fit, screenAngle);
+  const presentation = calculateCameraPresentation(camera, viewport, fit, sourceAngle);
   return presentation ? projectCameraPoint(point, presentation, mirror) : null;
 }
 

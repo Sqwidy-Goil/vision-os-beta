@@ -564,7 +564,7 @@ export class SpatialKeyboard {
     if (!this.worldAnchored && cameraPosition && cameraQuaternion) {
       const distance = vrActive ? 0.92 : 0.82;
       const fov = Math.max(20, Math.min(110, verticalFov));
-      const eyeAspect = Math.max(0.5, aspect);
+      const eyeAspect = Math.max(0.05, aspect);
       const halfHeight = Math.tan(fov * Math.PI / 360) * distance;
       const tangent = halfHeight / distance;
       const lensDistortion = Math.max(0, Math.min(0.3, distortion));
