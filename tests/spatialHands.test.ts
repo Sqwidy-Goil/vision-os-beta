@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { Bone, MeshStandardMaterial, Quaternion, SkinnedMesh, Vector3 } from 'three';
+import { Bone, DoubleSide, MeshStandardMaterial, Quaternion, SkinnedMesh, Vector3 } from 'three';
 import { SpatialHands } from '../src/spatial/spatialHands';
 import { mapCameraLandmarkToViewport } from '../src/tracking/handMapping';
 import type { HandVisualPoint } from '../src/types';
@@ -30,6 +30,16 @@ function hand(offsetX = 0): HandVisualPoint[] {
     [0.63, 0.58, -0.01], [0.66, 0.48, -0.02], [0.68, 0.40, -0.03], [0.69, 0.33, -0.04],
   ];
   return points.map(([x, y, z]) => ({ x: x + offsetX, y, z, visibility: 1 }));
+}
+
+function scaledHand(factor: number): HandVisualPoint[] {
+  const points = hand();
+  const wrist = points[0];
+  return points.map((point) => ({
+    ...point,
+    x: wrist.x + (point.x - wrist.x) * factor,
+    y: wrist.y + (point.y - wrist.y) * factor,
+  }));
 }
 
 async function loadedHands(): Promise<SpatialHands> {
@@ -182,6 +192,26 @@ describe('rigged spatial hands', () => {
     hands.destroy();
   });
 
+  it('updates the rendered hand scale from the tracked palm size', async () => {
+    const hands = await loadedHands();
+    const args = [
+      new Quaternion(),
+      new Vector3(),
+      { width: 800, height: 600 },
+      { width: 640, height: 480 },
+      70,
+    ] as const;
+    hands.update({ hands: [{ id: 1, handedness: 'Right', landmarks: scaledHand(0.35) }] }, ...args);
+    const anchor = hands.group.getObjectByName('hand-slot-0')!;
+    const smallerScale = anchor.scale.x;
+    hands.update({ hands: [{ id: 1, handedness: 'Right', landmarks: scaledHand(0.55) }] }, ...args);
+    expect(smallerScale).toBeGreaterThanOrEqual(0.08);
+    expect(smallerScale).toBeLessThan(2.2);
+    expect(anchor.scale.x).toBeGreaterThan(smallerScale * 1.4);
+    expect(anchor.scale.x).toBeLessThan(2.2);
+    hands.destroy();
+  });
+
   it('applies the selected realistic skin material', async () => {
     const hands = await loadedHands();
     hands.setColor('brown');
@@ -195,6 +225,7 @@ describe('rigged spatial hands', () => {
     );
     const mesh = hands.group.getObjectByName('hand-slot-0')?.getObjectByProperty('isSkinnedMesh', true) as SkinnedMesh;
     expect(mesh.material).toBeInstanceOf(MeshStandardMaterial);
+    expect((mesh.material as MeshStandardMaterial).side).toBe(DoubleSide);
     expect((mesh.material as MeshStandardMaterial).color.getHexString()).toBe('7d4b33');
     hands.destroy();
   });

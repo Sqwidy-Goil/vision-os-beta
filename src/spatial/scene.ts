@@ -147,7 +147,7 @@ export const CAMERA_BACKGROUND_FRAGMENT = `
       cosine * centered.x + sine * centered.y,
       -sine * centered.x + cosine * centered.y
     ) + 0.5;
-    gl_FragColor = texture2D(tVideo, vec2(sourcePoint.x, 1.0 - sourcePoint.y));
+    gl_FragColor = sRGBTransferEOTF(texture2D(tVideo, vec2(sourcePoint.x, 1.0 - sourcePoint.y)));
     #include <colorspace_fragment>
   }
 `;
@@ -596,6 +596,7 @@ export class SpatialScene {
     this.gamepadEngaged = false;
     this.finishHandDrag(false);
     this.endWindowDrag();
+    this.windowManager.setWorldLock(active);
     this.contentPointer = null;
     this.lookPointer = null;
     this.pointers.clear();

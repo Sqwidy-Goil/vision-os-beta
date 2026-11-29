@@ -11,6 +11,13 @@ describe('VR presentation shaders', () => {
     expect(CAMERA_BACKGROUND_FRAGMENT).not.toContain('min(viewportSize.x / orientedSize.x');
   });
 
+  it('decodes camera sRGB once before the stereo output encode', () => {
+    expect(CAMERA_BACKGROUND_FRAGMENT).toContain('sRGBTransferEOTF(texture2D(tVideo');
+    expect(CAMERA_BACKGROUND_FRAGMENT).toContain('#include <colorspace_fragment>');
+    expect(STEREO_FRAGMENT_SHADER).toContain('#include <tonemapping_fragment>');
+    expect(STEREO_FRAGMENT_SHADER).toContain('#include <colorspace_fragment>');
+  });
+
   it('uses the same inverse radial mapping for displayed pixels and pointer rays', () => {
     expect(STEREO_FRAGMENT_SHADER).toContain('for (int iteration = 0; iteration < 6; iteration++)');
     expect(STEREO_FRAGMENT_SHADER).toContain('radius - value / derivative');
@@ -59,6 +66,11 @@ describe('VR presentation shaders', () => {
     expect(overlayCalls).toHaveLength(2);
     expect(overlayCalls[0][1]).toBe(stereo.leftCamera);
     expect(overlayCalls[1][1]).toBe(stereo.rightCamera);
+    expect(render.mock.calls.slice(0, 6).map(([renderedScene]) => renderedScene === background ? 'background'
+      : renderedScene === overlay ? 'overlay' : 'main')).toEqual([
+      'background', 'overlay', 'main',
+      'background', 'overlay', 'main',
+    ]);
     expect(render.mock.calls.filter(([renderedScene]) => renderedScene === scene).map(([, camera]) => camera)).toEqual([
       stereo.leftCamera,
       stereo.rightCamera,

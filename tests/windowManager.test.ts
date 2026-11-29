@@ -149,6 +149,40 @@ describe('WindowManager', () => {
     expect(window.state.positioningExplicit).toBe(true);
   });
 
+  it('locks every window to its displayed world pose during VR head rotation', () => {
+    const { manager } = setup({ headLockDefault: true });
+    const headWindow = manager.open('browser', 'Head window');
+    const individualWindow = manager.open('browser', 'Individual window');
+    expect(manager.setPositioning(individualWindow.state.id, 'individual')).toBe(true);
+    const head = new Quaternion().setFromEuler(new Euler(0.1, 0.25, -0.05, 'YXZ'));
+    manager.step(1 / 60, { x: head.x, y: head.y, z: head.z, w: head.w });
+    const before = new Map([headWindow, individualWindow].map((window) => [window.state.id, manager.worldPose(window.state.id)!]));
+    for (const window of [headWindow, individualWindow]) expect(window.state.mode).not.toBe('world');
+
+    manager.setWorldLock(true);
+    for (const window of [headWindow, individualWindow]) {
+      const expected = before.get(window.state.id)!;
+      const actual = manager.worldPose(window.state.id)!;
+      expect(window.state.mode).toBe('world');
+      expect(window.state.positioningExplicit).toBe(true);
+      for (const axis of ['x', 'y', 'z'] as const) expect(actual.position[axis]).toBeCloseTo(expected.position[axis], 8);
+      expectQuaternion(actual.quaternion, expected.quaternion);
+    }
+
+    const turned = new Quaternion().setFromEuler(new Euler(-0.2, 0.9, 0.15, 'YXZ'));
+    manager.step(1 / 60, { x: turned.x, y: turned.y, z: turned.z, w: turned.w });
+    for (const window of [headWindow, individualWindow]) {
+      const expected = before.get(window.state.id)!;
+      const actual = manager.worldPose(window.state.id)!;
+      for (const axis of ['x', 'y', 'z'] as const) expect(actual.position[axis]).toBeCloseTo(expected.position[axis], 8);
+      expectQuaternion(actual.quaternion, expected.quaternion);
+    }
+    expect(manager.setPositioning(headWindow.state.id, 'head')).toBe(false);
+    expect(manager.open('calculator', 'Opened in VR').state.mode).toBe('world');
+    manager.setWorldLock(false);
+    expect(manager.setPositioning(headWindow.state.id, 'head')).toBe(true);
+  });
+
   it('round-trips authoritative quaternions and derives compatible Euler rotation', () => {
     const { manager, changes } = setup();
     const window = manager.open('browser', 'Quaternion window');

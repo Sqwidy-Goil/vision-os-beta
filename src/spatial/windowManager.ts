@@ -414,6 +414,7 @@ export class WindowManager {
   private manipulation: ManipulationState | null = null;
   private zCounter = 1;
   private currentHeadPose: AnchorTransform = createAnchorTransform();
+  private worldLock = false;
   private readonly maxLinearSpeed: number;
   private readonly maxAngularSpeed: number;
   private readonly damping: number;
@@ -427,9 +428,25 @@ export class WindowManager {
     this.snapDistance = Math.max(0, options.snapDistance ?? 0.3);
   }
 
+  setWorldLock(active: boolean): void {
+    this.worldLock = active;
+    if (!active) return;
+    this.manipulation = null;
+    let changed = false;
+    for (const window of this.windows.values()) {
+      this.motion.delete(window.state.id);
+      this.settling.delete(window.state.id);
+      if (!this.lockStateToWorld(window.state)) continue;
+      window.requestRender?.();
+      changed = true;
+    }
+    if (changed) this.commit();
+  }
+
   open(appId: string, title: string): SpatialWindowLike {
     if (!validId(appId) || typeof title !== 'string') throw new TypeError('A valid appId and title are required.');
     const state = createWindowState(appId, this.windows.size, this.options.getSettings());
+    if (this.worldLock) this.lockStateToWorld(state);
     state.title = title.trim().slice(0, 80) || appId;
     state.z = ++this.zCounter;
     const window = this.create(state);
@@ -454,6 +471,7 @@ export class WindowManager {
         writePose(state, poseToWorld(poseOf(state), 'head', this.currentHeadPose));
         state.mode = 'world';
       }
+      if (this.worldLock) this.lockStateToWorld(state);
       try {
         restored.push(this.create(state));
         states.push(state);
@@ -761,7 +779,7 @@ export class WindowManager {
 
   setPositioning(id: string, mode: WindowMode): boolean {
     const window = this.find(id);
-    if (!window || window.state.pinned || !MODES.includes(mode)) return false;
+    if (!window || window.state.pinned || !MODES.includes(mode) || (this.worldLock && mode !== 'world')) return false;
     const changed = window.state.mode !== mode || window.state.anchor !== undefined || !window.state.positioningExplicit;
     const previousMode = window.state.mode;
     const worldPose = poseToWorld(poseOf(window.state), previousMode, this.currentHeadPose);
@@ -934,6 +952,16 @@ export class WindowManager {
   getAnchorStatus(id: string): AnchorStatus {
     const state = this.find(id)?.state;
     return state?.anchor ? this.anchors.status(state.anchor) : 'unavailable';
+  }
+
+  private lockStateToWorld(state: WindowState): boolean {
+    if (state.mode === 'world') return false;
+    const worldPose = poseToWorld(poseOf(state), state.mode, this.currentHeadPose);
+    if (state.restore) state.restore = poseToWorld(state.restore, state.mode, this.currentHeadPose);
+    state.mode = 'world';
+    state.positioningExplicit = true;
+    writePose(state, worldPose);
+    return true;
   }
 
   private find(id: string): SpatialWindowLike | undefined {

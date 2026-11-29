@@ -30,7 +30,7 @@ function loadWorker() {
         cachePuts.push({ cache: name, request: key, response });
       }),
     })),
-    keys: vi.fn(async () => ['vision-os-beta-v11', 'vision-os-beta-v12', 'vision-os-beta-v13', 'another-app-cache']),
+    keys: vi.fn(async () => ['vision-os-beta-v11', 'vision-os-beta-v12', 'vision-os-beta-v13', 'vision-os-beta-v14', 'another-app-cache']),
     delete: vi.fn(async (name: string) => {
       cacheDeletes.push(name);
       return true;
@@ -98,7 +98,7 @@ describe('service-worker privacy boundaries', () => {
     expect(second.response?.status).toBe(200);
     expect(worker.fetchMock).toHaveBeenCalledOnce();
     expect(worker.cachePuts).toHaveLength(1);
-    expect(worker.cachePuts[0].cache).toBe('vision-os-beta-v13');
+    expect(worker.cachePuts[0].cache).toBe('vision-os-beta-v14');
   });
 
   it.each(['no-store', 'private'])('does not cache responses marked %s', async (cacheControl) => {
@@ -117,7 +117,7 @@ describe('service-worker privacy boundaries', () => {
 
     await dispatchActivate(worker);
 
-    expect(worker.cacheDeletes).toEqual(['vision-os-beta-v11', 'vision-os-beta-v12']);
+    expect(worker.cacheDeletes).toEqual(['vision-os-beta-v11', 'vision-os-beta-v12', 'vision-os-beta-v13']);
     expect(worker.self.clients.claim).toHaveBeenCalledOnce();
   });
 });

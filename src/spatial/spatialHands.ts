@@ -2,6 +2,7 @@ import {
   Bone,
   Color,
   DirectionalLight,
+  DoubleSide,
   Group,
   HemisphereLight,
   Matrix4,
@@ -275,6 +276,7 @@ export class SpatialHands {
       metalness: 0,
       emissive: new Color(color).multiplyScalar(0.07),
       emissiveIntensity: 0.7,
+      side: DoubleSide,
     });
     model.traverse((object) => {
       if (object instanceof SkinnedMesh) {
