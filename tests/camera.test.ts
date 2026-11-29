@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RearCamera } from '../src/core/camera';
+import { FrontCamera, RearCamera } from '../src/core/camera';
 import { drawCameraFrame } from '../src/core/cameraFrame';
 
 class VideoStub {
@@ -26,6 +26,26 @@ function createStream(facingMode = 'environment') {
 }
 
 describe('camera frame drawing', () => {
+  it('fills a viewport with a centered cover crop without anisotropic stretching', () => {
+    const context = {
+      save: vi.fn(),
+      translate: vi.fn(),
+      scale: vi.fn(),
+      rotate: vi.fn(),
+      drawImage: vi.fn(),
+      restore: vi.fn(),
+    };
+    const source = {} as CanvasImageSource;
+    drawCameraFrame(context as unknown as CanvasRenderingContext2D, source, 1280, 720, 0, 0, 844, 390);
+
+    expect(context.translate).toHaveBeenCalledWith(422, 195);
+    const [, x, y, width, height] = context.drawImage.mock.calls[0];
+    expect(x).toBe(-422);
+    expect(y).toBeCloseTo(-237.375);
+    expect(width).toBe(844);
+    expect(height).toBeCloseTo(474.75);
+  });
+
   it('rotates and contains a landscape source without anisotropic stretching', () => {
     const context = {
       save: vi.fn(),
@@ -157,5 +177,42 @@ describe('RearCamera leases', () => {
       'Only the front camera was returned. VISI0N OS did not switch silently.',
       true,
     );
+  });
+
+  it('requests the front camera explicitly for in-headset hand tracking', async () => {
+    const { stream, track } = createStream('user');
+    getUserMedia.mockResolvedValue(stream);
+    const camera = new FrontCamera(vi.fn());
+
+    const lease = await camera.acquire('hands');
+    expect(lease.stream).toBe(stream);
+    expect(getUserMedia).toHaveBeenCalledWith(expect.objectContaining({
+      video: expect.objectContaining({ facingMode: { ideal: 'user' } }),
+    }));
+    lease.release();
+    expect(track.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a rear-camera result when the front hand camera was requested', async () => {
+    const { stream, track } = createStream('environment');
+    getUserMedia.mockResolvedValue(stream);
+    const camera = new FrontCamera(vi.fn());
+
+    await expect(camera.acquire('hands')).rejects.toThrow('Only the rear camera was returned');
+    expect(track.stop).toHaveBeenCalledTimes(1);
+    expect(camera.active).toBe(false);
+  });
+
+  it('stops every lease when a single-camera device must switch sources', async () => {
+    const { stream, track } = createStream();
+    getUserMedia.mockResolvedValue(stream);
+    const camera = new RearCamera(vi.fn());
+    await camera.acquire('environment');
+    await camera.acquire('spatial');
+
+    camera.stopAll();
+    expect(track.stop).toHaveBeenCalledTimes(1);
+    expect(camera.active).toBe(false);
+    expect(video.srcObject).toBeNull();
   });
 });

@@ -20,6 +20,8 @@ export interface HandTrackingResult {
   pinchDistances: Array<number | null>;
   pinchDistance: number | null;
   pinching: boolean;
+  sequence: number;
+  updatedAt: number;
 }
 
 interface TrackedHand {
@@ -29,12 +31,13 @@ interface TrackedHand {
   pinching: boolean;
 }
 
-const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+const MODEL_URL = `${import.meta.env.BASE_URL}models/hand_landmarker.task`;
+const WASM_PATH = `${import.meta.env.BASE_URL}mediapipe/wasm`;
 const PINCH_ENTER_DISTANCE = 0.05;
 const PINCH_RELEASE_DISTANCE = 0.09;
 
-function emptyResult(): HandTrackingResult {
-  return { hands: [], landmarks: [], pinchDistances: [], pinchDistance: null, pinching: false };
+function emptyResult(sequence = 0, updatedAt = 0): HandTrackingResult {
+  return { hands: [], landmarks: [], pinchDistances: [], pinchDistance: null, pinching: false, sequence, updatedAt };
 }
 
 function handednessOf(value: string | undefined): Handedness {
@@ -120,6 +123,7 @@ export class HandTracker {
   private lastDetectionTime = -Infinity;
   private lastInferenceTimestamp = -Infinity;
   private minDetectionInterval = 80;
+  private resultSequence = 0;
   private generation = 0;
   private disposed = false;
   private readonly observations = new HandObservationTracker();
@@ -143,10 +147,11 @@ export class HandTracker {
     if (this.active) return true;
     if (this.landmarker) {
       this.active = true;
-      this.onStatus('Hand tracking active. Show one hand to the rear camera.');
+      this.onStatus('Hand tracking active. Show one hand to the tracking camera.');
       return true;
     }
     const generation = this.generation;
+    this.onStatus('Loading the local hand model…');
     if (!this.loading || this.loadingGeneration !== generation) {
       this.loadingGeneration = generation;
       this.loading = this.load(generation);
@@ -157,23 +162,23 @@ export class HandTracker {
       if (generation !== this.generation || this.disposed) return false;
       this.active = true;
       if (this.loading === loading) this.loading = null;
-      this.onStatus('Hand tracking active. Show one hand to the rear camera.');
+      this.onStatus('Hand tracking active. Show one hand to the tracking camera.');
       return true;
     } catch (error) {
       if (this.loading === loading) this.loading = null;
-      this.onStatus(`Hand tracking could not start: ${error instanceof Error ? error.message : 'model unavailable'}. Touch controls remain available.`, true);
+      this.onStatus(`Hand tracking could not start: ${error instanceof Error ? error.message : 'model unavailable'}. Other controls remain available.`, true);
       return false;
     }
   }
 
   private async load(generation: number): Promise<void> {
-    const vision = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35/wasm');
+    const vision = await FilesetResolver.forVisionTasks(WASM_PATH);
     const options = {
       runningMode: 'VIDEO' as const,
       numHands: 2,
-      minHandDetectionConfidence: 0.6,
-      minHandPresenceConfidence: 0.6,
-      minTrackingConfidence: 0.6,
+      minHandDetectionConfidence: 0.5,
+      minHandPresenceConfidence: 0.5,
+      minTrackingConfidence: 0.5,
     };
     let landmarker: HandLandmarker;
     try {
@@ -202,7 +207,7 @@ export class HandTracker {
     this.lastInferenceTimestamp = -Infinity;
     this.minDetectionInterval = 80;
     this.observations.reset();
-    this.lastResult = emptyResult();
+    this.lastResult = emptyResult(++this.resultSequence, performance.now());
     this.onStatus('Hand tracking off.');
   }
 
@@ -213,7 +218,7 @@ export class HandTracker {
       this.lastSourceAngle = sourceAngle;
       this.lastVideoTime = -1;
       this.observations.reset();
-      this.lastResult = emptyResult();
+      this.lastResult = emptyResult(++this.resultSequence, performance.now());
     }
     if (video.currentTime < this.lastVideoTime) this.lastVideoTime = -1;
     if (video.currentTime === this.lastVideoTime) return this.lastResult;
@@ -245,12 +250,14 @@ export class HandTracker {
         pinchDistances,
         pinchDistance: pinchDistances[0] ?? null,
         pinching: hands[0]?.pinching ?? false,
+        sequence: ++this.resultSequence,
+        updatedAt: performance.now(),
       };
     } catch (error) {
       this.active = false;
       this.observations.reset();
       this.lastVideoTime = -1;
-      this.lastResult = emptyResult();
+      this.lastResult = emptyResult(++this.resultSequence, performance.now());
       this.onStatus(`Hand tracking stopped: ${error instanceof Error ? error.message : 'inference failed'}.`, true);
     }
     return this.lastResult;

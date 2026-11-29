@@ -43,6 +43,8 @@ interface FingerRig {
 }
 
 interface HandRig {
+  id: number | null;
+  lastSeen: number;
   anchor: Group;
   model: Group;
   hand: Bone;
@@ -155,9 +157,21 @@ export class SpatialHands {
     }
     const planeHeight = 2 * Math.tan(fov * Math.PI / 360) * HAND_DISTANCE;
     const planeWidth = planeHeight * viewport.width / Math.max(1, viewport.height);
-    let visibleHands = 0;
+    const now = performance.now();
+    const usedRigs = new Set<HandRig>();
+    let visibleRigs = 0;
+    this.handRigs.forEach((rig) => { rig.anchor.visible = false; });
     for (const observation of frame.hands.slice(0, 2)) {
-      const rig = this.handRigs[visibleHands];
+      let rig = this.handRigs.find((candidate) => candidate.id === observation.id);
+      if (!rig) {
+        rig = this.handRigs
+          .filter((candidate) => !usedRigs.has(candidate))
+          .sort((a, b) => a.lastSeen - b.lastSeen)[0];
+      }
+      if (!rig || observation.landmarks.length < 21) continue;
+      rig.id = observation.id;
+      rig.lastSeen = now;
+      usedRigs.add(rig);
       const points = observation.landmarks.map((point) => {
         if ((point.visibility ?? 1) < 0.2) return null;
         const mapped = mapCameraLandmarkToViewport(point, camera, viewport, fit, sourceAngle, mirror);
@@ -171,17 +185,11 @@ export class SpatialHands {
       });
       const targetBasis = palmBasis(points);
       const wrist = points[0];
-      if (!targetBasis || !wrist) {
-        rig.anchor.visible = false;
-        continue;
-      }
+      if (!targetBasis || !wrist) continue;
       const index = points[5];
       const pinky = points[17];
       const middle = points[9];
-      if (!index || !pinky || !middle) {
-        rig.anchor.visible = false;
-        continue;
-      }
+      if (!index || !pinky || !middle) continue;
       const widthScale = index.distanceTo(pinky) / this.restPalmWidth;
       const lengthScale = wrist.distanceTo(middle) / this.restPalmLength;
       const scale = Math.max(0.08, Math.min(2.2, (widthScale + lengthScale) * 0.5));
@@ -200,10 +208,9 @@ export class SpatialHands {
         : null);
       this.poseFingers(rig, modelPoints);
       rig.model.updateMatrixWorld(true);
-      visibleHands += 1;
+      visibleRigs += 1;
     }
-    for (let index = visibleHands; index < this.handRigs.length; index += 1) this.handRigs[index].anchor.visible = false;
-    this.group.visible = visibleHands > 0;
+    this.group.visible = visibleRigs > 0;
     this.lighting.position.copy(cameraPosition);
     this.lighting.quaternion.copy(cameraQuaternion);
   }
@@ -288,7 +295,7 @@ export class SpatialHands {
       return { bones, rest, landmarks: finger.landmarks, distalLength: this.measureDistalLength(model, bones[2]) };
     });
     anchor.visible = false;
-    return { anchor, model, hand, handQuaternion, fingers, material };
+    return { id: null, lastSeen: 0, anchor, model, hand, handQuaternion, fingers, material };
   }
 
   private measureDistalLength(model: Group, bone: Bone): number {

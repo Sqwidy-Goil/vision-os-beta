@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { NormalizedLandmark } from '@mediapipe/tasks-vision';
-import { HandObservationTracker, measurePinchDistance } from '../src/tracking/handTracking';
+import { HandObservationTracker, HandTracker, measurePinchDistance } from '../src/tracking/handTracking';
 
-function hand(wristX: number, pinchDistance: number): NormalizedLandmark[] {
-  const points: NormalizedLandmark[] = Array.from({ length: 21 }, (_, index) => ({
+function hand(wristX: number, pinchDistance: number): NormalizedLandmark[] {  const points: NormalizedLandmark[] = Array.from({ length: 21 }, (_, index) => ({
     x: wristX + index * 0.001,
     y: 0.5 - index * 0.005,
     z: -index * 0.002,
@@ -14,7 +14,21 @@ function hand(wristX: number, pinchDistance: number): NormalizedLandmark[] {
   return points;
 }
 
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
 describe('production hand observations', () => {
+  it('ships the hand model and both WASM variants locally', () => {
+    const model = readFileSync(new URL('../public/models/hand_landmarker.task', import.meta.url));
+    expect(model.byteLength).toBeGreaterThan(1_000_000);
+    for (const file of ['vision_wasm_internal', 'vision_wasm_module_internal', 'vision_wasm_nosimd_internal']) {
+      expect(readFileSync(new URL(`../public/mediapipe/wasm/${file}.wasm`, import.meta.url)).byteLength).toBeGreaterThan(1_000_000);
+      expect(readFileSync(new URL(`../public/mediapipe/wasm/${file}.js`, import.meta.url)).byteLength).toBeGreaterThan(100_000);
+    }
+  });
+
   it('holds a pinch through hysteresis and releases only past the upper threshold', () => {
     const tracker = new HandObservationTracker();
     const states = [0.1, 0.04, 0.07, 0.1].map((distance) => tracker.update(
@@ -68,6 +82,32 @@ describe('production hand observations', () => {
     expect(tracker.update([], [], 1000, 1000)).toEqual([]);
     const second = tracker.update([hand(0.3, 0.1)], [[{ categoryName: 'Right' }]], 1000, 1000);
     expect(second[0].id).not.toBe(first[0].id);
+  });
+
+  it('marks only new inference frames so cached detections can expire', () => {
+    vi.stubGlobal('HTMLMediaElement', { HAVE_CURRENT_DATA: 4 });
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    const detectForVideo = vi.fn(() => ({
+      landmarks: [hand(0.3, 0.1)],
+      handednesses: [[{ categoryName: 'Right' }]],
+    }));
+    const tracker = new HandTracker(vi.fn());
+    tracker.active = true;
+    (tracker as unknown as { landmarker: unknown }).landmarker = { detectForVideo };
+    const video = { readyState: 4, currentTime: 1, videoWidth: 1000, videoHeight: 1000 } as HTMLVideoElement;
+
+    const first = tracker.detect(video);
+    const cached = tracker.detect(video);
+    expect(first.sequence).toBe(1);
+    expect(cached.sequence).toBe(first.sequence);
+    expect(detectForVideo).toHaveBeenCalledTimes(1);
+
+    now.mockReturnValue(1100);
+    video.currentTime = 2;
+    const next = tracker.detect(video);
+    expect(next.sequence).toBe(2);
+    expect(next.updatedAt).toBe(1100);
+    expect(detectForVideo).toHaveBeenCalledTimes(2);
   });
 
   it('rejects invalid pinch measurements', () => {

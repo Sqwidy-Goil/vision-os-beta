@@ -20,7 +20,7 @@ const VERTEX_SHADER = `
   }
 `;
 
-const FRAGMENT_SHADER = `
+export const STEREO_FRAGMENT_SHADER = `
   precision mediump float;
   varying vec2 vUv;
   uniform sampler2D tLeft;
@@ -29,9 +29,18 @@ const FRAGMENT_SHADER = `
 
   vec2 correctLens(vec2 uv) {
     vec2 p = uv * 2.0 - 1.0;
-    float r2 = dot(p, p);
-    p *= 1.0 + distortion * r2 + distortion * 0.35 * r2 * r2;
-    return p * 0.5 + 0.5;
+    float distortedRadius = length(p);
+    if (distortedRadius < 0.00001) return vec2(0.5);
+    float radius = distortedRadius;
+    for (int iteration = 0; iteration < 6; iteration++) {
+      float radiusSquared = radius * radius;
+      float value = radius * (1.0 + distortion * radiusSquared + distortion * 0.35 * radiusSquared * radiusSquared) - distortedRadius;
+      float derivative = 1.0 + 3.0 * distortion * radiusSquared + 5.0 * distortion * 0.35 * radiusSquared * radiusSquared;
+      radius = max(0.0, radius - value / derivative);
+    }
+    float radiusSquared = radius * radius;
+    float scale = 1.0 + distortion * radiusSquared + distortion * 0.35 * radiusSquared * radiusSquared;
+    return (p / scale) * 0.5 + 0.5;
   }
 
   void main() {
@@ -95,7 +104,7 @@ export class StereoRenderer {
     this.rightTarget = new WebGLRenderTarget(1, 1, { depthBuffer: true });
     this.compositeMaterial = new ShaderMaterial({
       vertexShader: VERTEX_SHADER,
-      fragmentShader: FRAGMENT_SHADER,
+      fragmentShader: STEREO_FRAGMENT_SHADER,
       uniforms: {
         tLeft: { value: this.leftTarget.texture },
         tRight: { value: this.rightTarget.texture },
@@ -149,7 +158,7 @@ export class StereoRenderer {
     this.rightCamera.updateMatrixWorld();
   }
 
-  render(scene: Scene, position: Vector3, orientation: Quaternion, background: Scene | null = null): void {
+  render(scene: Scene, position: Vector3, orientation: Quaternion, background: Scene | null = null, overlay: Scene | null = null): void {
     this.updateCameras(position, orientation);
 
     const autoClear = this.renderer.autoClear;
@@ -161,6 +170,7 @@ export class StereoRenderer {
       this.renderer.render(background, this.compositeCamera);
       this.renderer.clearDepth();
     }
+    if (overlay) this.renderer.render(overlay, this.leftCamera);
     this.renderer.render(scene, this.leftCamera);
     this.renderer.autoClear = autoClear;
     this.renderer.setRenderTarget(this.rightTarget);
@@ -170,6 +180,7 @@ export class StereoRenderer {
       this.renderer.render(background, this.compositeCamera);
       this.renderer.clearDepth();
     }
+    if (overlay) this.renderer.render(overlay, this.leftCamera);
     this.renderer.render(scene, this.rightCamera);
     this.renderer.autoClear = autoClear;
 

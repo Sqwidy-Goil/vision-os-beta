@@ -104,6 +104,39 @@ describe('rigged spatial hands', () => {
     hands.destroy();
   });
 
+  it('keeps each visual rig attached to its stable hand id when detector order reverses', async () => {
+    const hands = await loadedHands();
+    const args = [
+      new Quaternion(),
+      new Vector3(),
+      { width: 800, height: 600 },
+      { width: 640, height: 480 },
+      70,
+      'cover',
+      0,
+      false,
+    ] as const;
+    hands.update({ hands: [
+      { id: 11, handedness: 'Left', landmarks: hand() },
+      { id: 22, handedness: 'Right', landmarks: hand(0.25) },
+    ] }, ...args);
+    const rigs = (hands as unknown as { handRigs: Array<{ id: number; anchor: { position: { x: number } } }> }).handRigs;
+    const firstId = rigs.find((rig) => rig.id === 11)!;
+    const secondId = rigs.find((rig) => rig.id === 22)!;
+    const firstX = firstId.anchor.position.x;
+    const secondX = secondId.anchor.position.x;
+
+    hands.update({ hands: [
+      { id: 22, handedness: 'Right', landmarks: hand(0.25) },
+      { id: 11, handedness: 'Left', landmarks: hand() },
+    ] }, ...args);
+    expect(firstId.id).toBe(11);
+    expect(secondId.id).toBe(22);
+    expect(firstId.anchor.position.x).toBeCloseTo(firstX);
+    expect(secondId.anchor.position.x).toBeCloseTo(secondX);
+    hands.destroy();
+  });
+
   it('places the model fingertip on the tracked index landmark', async () => {
     const hands = await loadedHands();
     const landmarks = hand();

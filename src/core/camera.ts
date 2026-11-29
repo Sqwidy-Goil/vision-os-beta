@@ -6,8 +6,11 @@ export interface CameraLease {
 const LEGACY_OWNER = Symbol('legacy camera owner');
 type CameraOwner = string | typeof LEGACY_OWNER;
 
-export class RearCamera {
+export type CameraFacingMode = 'environment' | 'user';
+
+export class CameraSource {
   readonly video = document.createElement('video');
+  readonly requestedFacingMode: CameraFacingMode;
   private stream: MediaStream | null = null;
   private starting: Promise<MediaStream> | null = null;
   private readonly leases = new Map<CameraOwner, Promise<CameraLease>>();
@@ -17,7 +20,12 @@ export class RearCamera {
   active = false;
   facingMode = 'unknown';
 
-  constructor(private readonly onStatus: (message: string, error?: boolean) => void) {
+  constructor(
+    private readonly onStatus: (message: string, error?: boolean) => void,
+    requestedFacingMode: CameraFacingMode,
+    private readonly label: string,
+  ) {
+    this.requestedFacingMode = requestedFacingMode;
     this.video.playsInline = true;
     this.video.muted = true;
     this.video.autoplay = true;
@@ -44,6 +52,10 @@ export class RearCamera {
       return;
     }
     this.releaseLease(LEGACY_OWNER);
+  }
+
+  stopAll(): void {
+    this.stopCamera('Camera off.');
   }
 
   private acquireLease(owner: CameraOwner): Promise<CameraLease> {
@@ -88,7 +100,7 @@ export class RearCamera {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: {
-          facingMode: { ideal: 'environment' },
+          facingMode: { ideal: this.requestedFacingMode },
           width: { ideal: this.frameCost > 24 ? 960 : 1280 },
           height: { ideal: this.frameCost > 24 ? 540 : 720 },
           frameRate: { ideal: 30, max: 30 },
@@ -102,15 +114,19 @@ export class RearCamera {
         this.stopCamera('Camera stream ended.', true);
       });
       this.facingMode = settings?.facingMode ?? 'unknown';
-      if (this.facingMode === 'user') {
-        throw new Error('Only the front camera was returned. VISI0N OS did not switch silently.');
+      const wrongCamera = this.requestedFacingMode === 'environment' ? this.facingMode === 'user' : this.facingMode === 'environment';
+      if (wrongCamera) {
+        const message = this.requestedFacingMode === 'environment'
+          ? 'Only the front camera was returned. VISI0N OS did not switch silently.'
+          : 'Only the rear camera was returned. Front hand tracking did not switch silently.';
+        throw new Error(message);
       }
       this.stream = stream;
       this.video.srcObject = stream;
       await this.video.play();
       if (generation !== this.generation || this.stream !== stream) throw new Error('Camera request cancelled.');
       this.active = true;
-      this.onStatus(this.facingMode === 'environment' ? 'Rear camera active.' : 'Camera active; facing direction is not reported by this browser.');
+      this.onStatus(`${this.label} active.`);
       return stream;
     } catch (error) {
       stream?.getTracks().forEach((track) => track.stop());
@@ -141,5 +157,17 @@ export class RearCamera {
 
   get ready(): boolean {
     return this.active && this.video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
+  }
+}
+
+export class RearCamera extends CameraSource {
+  constructor(onStatus: (message: string, error?: boolean) => void) {
+    super(onStatus, 'environment', 'Rear camera');
+  }
+}
+
+export class FrontCamera extends CameraSource {
+  constructor(onStatus: (message: string, error?: boolean) => void) {
+    super(onStatus, 'user', 'Front camera');
   }
 }

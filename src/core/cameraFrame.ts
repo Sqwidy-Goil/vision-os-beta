@@ -14,7 +14,7 @@ export function drawCameraFrame(
   y: number,
   width: number,
   height: number,
-  fit: CameraFit = 'contain',
+  fit: CameraFit = 'cover',
   sourceAngle = 0,
   mirror = false,
 ): void {
