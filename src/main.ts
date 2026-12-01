@@ -7,6 +7,7 @@ import { deviceStatusText, inspectDevices, requestBluetoothDevice } from './core
 import { ensurePanoramaUrl, getPanoramaUrl, initializePanoramaLibrary, releasePanoramaUrls } from './core/environments';
 import { MotionController } from './core/motion';
 import { loadSettings, loadWindowRecords, saveSettings, saveWindowRecords, sanitizeSettings } from './core/settings';
+import { registerAppServiceWorker } from './core/serviceWorkerRegistration';
 import { storage } from './core/storage';
 import { applyInterfacePalette, getInterfacePalette, HAND_COLORS, INTERFACE_PALETTES } from './core/theme';
 import { uiSound, type UiSoundName } from './core/uiSound';
@@ -1756,7 +1757,7 @@ void initializePanoramaLibrary().then(() => {
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   globalThis.addEventListener('load', () => {
-    void navigator.serviceWorker.register(`${import.meta.env.BASE_URL}service-worker.js`).catch((error: unknown) => {
+    void registerAppServiceWorker(import.meta.env.BASE_URL, location.href, navigator.serviceWorker).catch((error: unknown) => {
       notify(`Offline setup failed: ${error instanceof Error ? error.message : 'service worker unavailable'}`);
     });
   });
