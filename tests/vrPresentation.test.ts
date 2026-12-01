@@ -25,6 +25,30 @@ describe('VR presentation shaders', () => {
     expect(STEREO_FRAGMENT_SHADER).not.toContain('p *= 1.0 + distortion');
   });
 
+  it('fades the stereo composite from black on VR entry', () => {
+    const renderer = {
+      autoClear: true,
+      setScissorTest: vi.fn(),
+      setRenderTarget: vi.fn(),
+      setViewport: vi.fn(),
+      clear: vi.fn(),
+      clearDepth: vi.fn(),
+      render: vi.fn(),
+    } as unknown as WebGLRenderer;
+    const stereo = new StereoRenderer(renderer);
+    expect(stereo.fade).toBe(1);
+    stereo.setFade(0);
+    expect(stereo.fade).toBe(0);
+    stereo.setFade(0.5);
+    expect(stereo.fade).toBe(0.5);
+    stereo.setFade(2);
+    expect(stereo.fade).toBe(1);
+    stereo.setFade(Number.NaN);
+    expect(stereo.fade).toBe(1);
+    expect(STEREO_FRAGMENT_SHADER).toContain('gl_FragColor.rgb *= fade;');
+    stereo.dispose();
+  });
+
   it('exposes one effective distortion value for shaders and ray picking', () => {
     const renderer = {
       autoClear: true,

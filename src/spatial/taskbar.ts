@@ -50,6 +50,7 @@ export interface SpatialTaskbarOptions {
   applications: ApplicationDefinition[];
   getTransparency: () => number;
   getAccent?: () => string;
+  getSystemStatus?: () => { clock: string; battery: string | null };
   mode?: TaskbarMode;
   anchor?: WindowPoseState | null;
 }
@@ -151,6 +152,7 @@ export class SpatialTaskbar {
   private readonly texture: CanvasTexture;
   private readonly getTransparency: () => number;
   private readonly getAccent?: () => string;
+  private readonly getSystemStatus?: () => { clock: string; battery: string | null };
   private applications: ApplicationDefinition[];
   private section: 'main' | 'apps' | 'controls' = 'main';
   private page = 0;
@@ -179,6 +181,7 @@ export class SpatialTaskbar {
     this.applications = this.copyApplications(options.applications);
     this.getTransparency = options.getTransparency;
     this.getAccent = options.getAccent;
+    this.getSystemStatus = options.getSystemStatus;
     this.mode = options.mode === 'world' ? 'world' : 'follow';
     this.worldAnchor = normalizePose(options.anchor);
     this.texture = new CanvasTexture(this.canvas);
@@ -369,6 +372,10 @@ export class SpatialTaskbar {
     this.dirty = true;
   }
 
+  refreshStatus(): void {
+    this.dirty = true;
+  }
+
   setInterfacePalette(): void {
     this.dirty = true;
   }
@@ -476,6 +483,23 @@ export class SpatialTaskbar {
     const modeTitle = this.mode === 'world' ? 'WORLD ANCHOR' : 'FOLLOW';
     context.fillText(`${sectionTitle} • ${modeTitle}`, TASKBAR_CANVAS_WIDTH - 32, 36);
     context.textAlign = 'left';
+
+    const status = this.getSystemStatus?.();
+    const statusText = [status?.clock, status?.battery].filter((part) => Boolean(part)).join(' • ');
+    if (statusText) {
+      context.font = '650 20px -apple-system, BlinkMacSystemFont, sans-serif';
+      const pillWidth = context.measureText(statusText).width + 56;
+      const pillX = (TASKBAR_CANVAS_WIDTH - pillWidth) / 2;
+      fillRoundedRect(context, pillX, 12, pillWidth, 44, 22, 'rgba(10,14,20,0.5)');
+      roundedRect(context, pillX, 12, pillWidth, 44, 22);
+      context.strokeStyle = 'rgba(180,220,255,0.16)';
+      context.lineWidth = 2;
+      context.stroke();
+      context.fillStyle = '#eaf2fa';
+      context.textAlign = 'center';
+      context.fillText(statusText, TASKBAR_CANVAS_WIDTH / 2, 35);
+      context.textAlign = 'left';
+    }
 
     const items = this.currentItems();
     const applicationsPage = this.section === 'apps';

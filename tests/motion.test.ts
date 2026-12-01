@@ -1,9 +1,36 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Vector3 } from 'three';
+import { Euler, Quaternion, Vector3 } from 'three';
 import { currentScreenAngle } from '../src/core/cameraPresentation';
 import { MotionController, type GyroSample } from '../src/core/motion';
 
 type RotationRate = { alpha: number | null; beta: number | null; gamma: number | null };
+
+const REFERENCE_SCREEN_TRANSFORM = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), -Math.PI / 2);
+
+function screenQuaternion(angleDeg: number): Quaternion {
+  return new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), -angleDeg * Math.PI / 180);
+}
+
+// Independent ground truth: the three.js DeviceOrientationControls mapping proven on iOS.
+function referenceDevice(alphaDeg: number, betaDeg: number, gammaDeg: number, angleDeg: number): Quaternion {
+  const euler = new Euler(betaDeg * Math.PI / 180, alphaDeg * Math.PI / 180, -gammaDeg * Math.PI / 180, 'YXZ');
+  return new Quaternion().setFromEuler(euler)
+    .multiply(REFERENCE_SCREEN_TRANSFORM)
+    .multiply(screenQuaternion(angleDeg));
+}
+
+function orientationFor(device: Quaternion, angleDeg: number): { alpha: number; beta: number; gamma: number } {
+  const euler = new Euler().setFromQuaternion(
+    device.clone().multiply(screenQuaternion(angleDeg).invert()).multiply(REFERENCE_SCREEN_TRANSFORM.clone().invert()),
+    'YXZ',
+  );
+  return { alpha: euler.y * 180 / Math.PI, beta: euler.x * 180 / Math.PI, gamma: -euler.z * 180 / Math.PI };
+}
+
+function emitDevice(device: Quaternion, angleDeg: number): void {
+  const { alpha, beta, gamma } = orientationFor(device, angleDeg);
+  emitOrientation(alpha, beta, gamma);
+}
 
 function emitMotion(timestamp: number, rotationRate: RotationRate | null): void {
   const event = new Event('devicemotion');
@@ -147,19 +174,23 @@ describe('MotionController gyro samples', () => {
     const motion = createMotion();
     setScreenAngle(angle);
     await motion.enable({ gyro: true, landscapeOnly: true });
-    emitOrientation(0, 90, 0);
+    const hold = referenceDevice(0, 90, 0, angle);
+    emitDevice(hold, angle);
     const forward = (): Vector3 => new Vector3(0, 0, -1).applyQuaternion(motion.getTarget()!);
 
     expect(forward().x).toBeCloseTo(0, 8);
     expect(forward().y).toBeCloseTo(0, 8);
-    emitOrientation(10, 90, 0);
-    expect(forward().x).toBeLessThan(-0.05);
-    emitOrientation(-10, 90, 0);
-    expect(forward().x).toBeGreaterThan(0.05);
-    emitOrientation(0, 100, 0);
-    expect(forward().y).toBeGreaterThan(0.05);
-    emitOrientation(0, 80, 0);
-    expect(forward().y).toBeLessThan(-0.05);
+    const turn = (axis: Vector3, degrees: number): void => {
+      emitDevice(hold.clone().multiply(new Quaternion().setFromAxisAngle(axis, degrees * Math.PI / 180)), angle);
+    };
+    turn(new Vector3(0, 1, 0), -30);
+    expect(forward().x).toBeGreaterThan(0.4);
+    turn(new Vector3(0, 1, 0), 30);
+    expect(forward().x).toBeLessThan(-0.4);
+    turn(new Vector3(1, 0, 0), 20);
+    expect(forward().y).toBeGreaterThan(0.3);
+    turn(new Vector3(1, 0, 0), -20);
+    expect(forward().y).toBeLessThan(-0.3);
   });
 
   it('rotates the view when the head turns in landscape', async () => {
@@ -167,9 +198,10 @@ describe('MotionController gyro samples', () => {
     setScreenAngle(90);
     await motion.enable({ gyro: true, landscapeOnly: true });
 
-    emitOrientation(0, 90, 0);
+    const hold = referenceDevice(0, 90, 0, 90);
+    emitDevice(hold, 90);
     const initial = motion.getTarget()!;
-    emitOrientation(45, 90, 0);
+    emitDevice(hold.clone().multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), -Math.PI / 4)), 90);
     const turned = motion.getTarget()!;
 
     expect(initial.angleTo(turned)).toBeGreaterThan(0.2);
@@ -210,11 +242,13 @@ describe('MotionController gyro samples', () => {
   it('preserves the calibrated forward direction when the screen rotates', async () => {
     const motion = createMotion();
     await motion.enable();
-    emitOrientation();
+    const hold = referenceDevice(10, 20, 30, 0);
+    emitDevice(hold, 0);
     const before = motion.getTarget()!;
 
     setScreenAngle(90);
     globalThis.dispatchEvent(new Event('orientationchange'));
+    emitDevice(hold, 90);
     const after = motion.getTarget()!;
     expect(after.x).toBeCloseTo(before.x);
     expect(after.y).toBeCloseTo(before.y);

@@ -26,6 +26,7 @@ export const STEREO_FRAGMENT_SHADER = `
   uniform sampler2D tLeft;
   uniform sampler2D tRight;
   uniform float distortion;
+  uniform float fade;
 
   vec2 correctLens(vec2 uv) {
     vec2 p = uv * 2.0 - 1.0;
@@ -52,6 +53,7 @@ export const STEREO_FRAGMENT_SHADER = `
       return;
     }
     gl_FragColor = mix(texture2D(tLeft, corrected), texture2D(tRight, corrected), rightEye);
+    gl_FragColor.rgb *= fade;
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -116,6 +118,7 @@ export class StereoRenderer {
         tLeft: { value: this.leftTarget.texture },
         tRight: { value: this.rightTarget.texture },
         distortion: { value: this.distortion },
+        fade: { value: 1 },
       },
       depthTest: false,
       depthWrite: false,
@@ -150,6 +153,14 @@ export class StereoRenderer {
 
   get effectiveDistortion(): number {
     return Number.isFinite(this.distortion) ? Math.max(0, this.distortion) : 0;
+  }
+
+  setFade(value: number): void {
+    this.compositeMaterial.uniforms.fade.value = Math.min(1, Math.max(0, Number.isFinite(value) ? value : 1));
+  }
+
+  get fade(): number {
+    return this.compositeMaterial.uniforms.fade.value as number;
   }
 
   private updateProjection(): void {

@@ -33,8 +33,6 @@ export class MotionController {
   private relativeQuaternion = new Quaternion();
   private calibration = new Quaternion();
   private screenQuaternion = new Quaternion();
-  private nextScreenQuaternion = new Quaternion();
-  private screenDeltaQuaternion = new Quaternion();
   private gyroFrameQuaternion = new Quaternion();
   private gyroVector = new Vector3();
   private euler = new Euler();
@@ -258,6 +256,7 @@ export class MotionController {
       this.hasReading = false;
       return;
     }
+    if (angle === this.screenAngle) return;
     this.applyScreenOrientation(angle);
   };
 
@@ -266,14 +265,9 @@ export class MotionController {
   }
 
   private applyScreenOrientation(angle: number): void {
-    const next = this.nextScreenQuaternion.setFromAxisAngle(SCREEN_AXIS, -MathUtils.degToRad(angle));
-    const changed = !Number.isFinite(this.screenAngle) || Math.abs(angle - this.screenAngle) > 0.01;
-    if (changed && this.hasReading) {
-      this.calibration.multiply(this.screenQuaternion).multiply(this.screenDeltaQuaternion.copy(next).invert()).normalize();
-    }
     this.screenAngle = angle;
-    this.screenQuaternion.copy(next);
-    this.deviceQuaternion.copy(this.baseDeviceQuaternion).premultiply(this.screenQuaternion).normalize();
+    this.screenQuaternion.setFromAxisAngle(SCREEN_AXIS, -MathUtils.degToRad(angle));
+    this.deviceQuaternion.copy(this.baseDeviceQuaternion).multiply(this.screenQuaternion).normalize();
   }
 
   private handleOrientation = (event: DeviceOrientationEvent): void => {

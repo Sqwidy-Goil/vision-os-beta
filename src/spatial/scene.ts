@@ -290,6 +290,10 @@ export class SpatialScene {
   private spatialAnalysisTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
   private vrActive = false;
+  private vrFade = 1;
+  private lastStatusMinute = -1;
+  private systemClock = '';
+  private systemBattery: string | null = null;
   private pixelRatio = 1;
   private maxPixelRatio = 1;
   private fpsElapsed = 0;
@@ -352,9 +356,11 @@ export class SpatialScene {
       applications: hooks.getApplications(),
       getTransparency: () => this.settings.glassTransparency,
       getAccent: () => getInterfacePalette(this.settings.palette).accent,
+      getSystemStatus: () => ({ clock: this.systemClock, battery: this.systemBattery }),
       mode: settings.taskbarMode,
       anchor: settings.taskbarAnchor,
     });
+    this.observeBattery();
     hooks.keyboard.attach(this.scene);
     this.environmentRenderer.addTo(this.scene);
     this.intelligence.subscribe((frame) => {
@@ -592,6 +598,8 @@ export class SpatialScene {
 
   setVrActive(active: boolean): void {
     this.vrActive = active;
+    this.vrFade = active ? 0 : 1;
+    this.stereo.setFade(this.vrFade);
     this.gamepad.resetInput();
     this.gamepadEngaged = false;
     this.finishHandDrag(false);
@@ -1158,6 +1166,16 @@ export class SpatialScene {
       const delta = this.clock.getDelta();
       const time = performance.now();
       this.updateAdaptiveQuality(delta);
+      if (this.vrActive && this.vrFade < 1) {
+        this.vrFade = Math.min(1, this.vrFade + delta / 0.45);
+        this.stereo.setFade(this.vrFade);
+      }
+      const statusMinute = Math.floor(Date.now() / 60000);
+      if (statusMinute !== this.lastStatusMinute) {
+        this.lastStatusMinute = statusMinute;
+        this.systemClock = new Date().toTimeString().slice(0, 5);
+        this.taskbar.refreshStatus();
+      }
       const motionTarget = this.motion.getTarget();
       this.manualEuler.set(this.pitch, this.yaw, 0, 'YXZ');
       this.manualQuaternion.setFromEuler(this.manualEuler);
@@ -1289,6 +1307,22 @@ export class SpatialScene {
         calibration: 'estimated',
       });
     });
+  }
+
+  private observeBattery(): void {
+    const source = (navigator as Navigator & {
+      getBattery?: () => Promise<{ level: number; charging: boolean; addEventListener: (type: string, listener: () => void) => void }>;
+    }).getBattery?.();
+    if (!source) return;
+    void source.then((battery) => {
+      const sync = (): void => {
+        this.systemBattery = `${Math.round(battery.level * 100)}%${battery.charging ? ' charging' : ''}`;
+        this.taskbar.refreshStatus();
+      };
+      battery.addEventListener('levelchange', sync);
+      battery.addEventListener('chargingchange', sync);
+      sync();
+    }).catch(() => undefined);
   }
 
   private updateAdaptiveQuality(delta: number): void {

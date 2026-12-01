@@ -142,6 +142,21 @@ afterEach(() => {
 });
 
 describe('SpatialTaskbar presentation and hit testing', () => {
+  it('draws a system status pill and refreshes it on demand', () => {
+    const context = canvasContext();
+    vi.stubGlobal('document', { createElement: () => ({ width: 0, height: 0, getContext: () => context }) });
+    const taskbar = createTaskbar(baseApplications(), { getSystemStatus: () => ({ clock: '21:29', battery: '82%' }) });
+    const fillText = context.fillText as ReturnType<typeof vi.fn>;
+    expect(fillText).toHaveBeenCalledWith('21:29 • 82%', TASKBAR_CANVAS_WIDTH / 2, 35);
+
+    fillText.mockClear();
+    taskbar.render();
+    expect(fillText).not.toHaveBeenCalledWith('21:29 • 82%', TASKBAR_CANVAS_WIDTH / 2, 35);
+
+    taskbar.refreshStatus();
+    taskbar.render();
+    expect(fillText).toHaveBeenCalledWith('21:29 • 82%', TASKBAR_CANVAS_WIDTH / 2, 35);
+  });
   it('uses compact curved PlaneGeometry while preserving CanvasTexture UVs', () => {
     const taskbar = createTaskbar();
     taskbar.group.updateMatrixWorld(true);
