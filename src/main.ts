@@ -517,6 +517,57 @@ function setPanelOpen(panel: HTMLElement, open: boolean): void {
   panel.setAttribute('aria-hidden', String(!open));
 }
 
+/**
+ * The "more tools" popover. The top bar keeps only what a first visit needs — the launcher is in
+ * the dock, so the bar shows Settings and Enter VR — and everything else lives here, which is
+ * what keeps every control on screen on a 390 px phone instead of running off the edge.
+ */
+const topbarMore = element('topbar-more');
+const moreButton = element<HTMLButtonElement>('more-button');
+
+/**
+ * The popover is `position: fixed`, so it is anchored to the viewport rather than to the bar.
+ * Clamping its box to the visual viewport keeps it on screen when the phone is rotated or the
+ * on-screen keyboard shrinks the visible area.
+ */
+function placeTopbarMore(): void {
+  if (!topbarMore.classList.contains('open')) return;
+  const rect = topbarMore.getBoundingClientRect();
+  const maxRight = globalThis.innerWidth - 10;
+  const maxBottom = globalThis.innerHeight - 10;
+  if (rect.right > maxRight) topbarMore.style.right = `${Math.max(10, globalThis.innerWidth - maxRight)}px`;
+  if (rect.bottom > maxBottom) {
+    topbarMore.style.maxHeight = `${Math.max(160, maxBottom - rect.top)}px`;
+    topbarMore.style.overflowY = 'auto';
+  }
+}
+
+function toggleTopbarMore(force?: boolean): void {
+  const open = force ?? !topbarMore.classList.contains('open');
+  if (open === topbarMore.classList.contains('open')) return;
+  setPanelOpen(topbarMore, open);
+  moreButton.classList.toggle('active', open);
+  moreButton.setAttribute('aria-expanded', String(open));
+  moreButton.setAttribute('aria-label', open ? 'Close more tools' : 'More tools');
+  if (open) {
+    toggleLauncher(false);
+    toggleSettings(false);
+    closeUtility();
+    placeTopbarMore();
+    focusPanelControl(topbarMore, 'button');
+  }
+}
+
+globalThis.addEventListener('resize', placeTopbarMore, { passive: true });
+globalThis.addEventListener('orientationchange', () => globalThis.setTimeout(placeTopbarMore, 120), { passive: true });
+
+moreButton.onclick = () => toggleTopbarMore();
+
+// Any control inside the popover closes it, so the next tap lands on the interface, not the menu.
+topbarMore.addEventListener('click', (event) => {
+  if ((event.target as Element | null)?.closest('button')) toggleTopbarMore(false);
+});
+
 function focusPanelControl(panel: HTMLElement, selector: string): void {
   requestAnimationFrame(() => panel.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true }));
 }
@@ -527,6 +578,7 @@ function restorePanelFocus(panel: HTMLElement, fallback: HTMLElement): void {
 
 function toggleLauncher(force?: boolean): void {
   const open = force ?? !launcher.classList.contains('open');
+  if (open) toggleTopbarMore(false);
   if (open === launcher.classList.contains('open')) return;
   setPanelOpen(launcher, open);
   uiSound.play(open ? 'open' : 'close');
@@ -546,6 +598,7 @@ function toggleLauncher(force?: boolean): void {
 
 function toggleSettings(force?: boolean): void {
   const open = force ?? !settingsPanel.classList.contains('open');
+  if (open) toggleTopbarMore(false);
   if (open === settingsPanel.classList.contains('open')) return;
   setPanelOpen(settingsPanel, open);
   uiSound.play(open ? 'open' : 'close');
@@ -1919,7 +1972,8 @@ globalThis.addEventListener('keydown', (event) => {
     return;
   }
   if (event.key === 'Escape') {
-    if (modalBackdrop.classList.contains('open')) closeModal();
+    if (topbarMore.classList.contains('open')) toggleTopbarMore(false);
+    else if (modalBackdrop.classList.contains('open')) closeModal();
     else if (universalKeyboard.isOpen) closeKeyboard();
     else if (utilityPanel.classList.contains('open')) closeUtility();
     else if (vrActive) setVrActive(false);
@@ -1964,28 +2018,41 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
   });
 }
 
-requestAnimationFrame(() => {
-  requestAnimationFrame(() => {
-    const boot = element('boot');
-    boot.classList.add('done');
-    // Belt and braces with the CSS retirement: the overlay must never intercept a tap.
-    boot.setAttribute('aria-hidden', 'true');
-    boot.style.pointerEvents = 'none';
-    window.setTimeout(() => { boot.style.display = 'none'; }, 560);
-    // On a first visit the tour leads: the launcher stays shut until it is done or skipped,
-    // because two panels opening at once is exactly the clutter the tour is meant to explain.
-    if (isFirstLaunch() && settings.showTutorial !== false) {
-      toggleLauncher(false);
-    } else {
-      toggleLauncher(true);
-    }
-    // First visit: explain the gestures before dropping anyone into an empty room. The flag
-    // lives in the saved settings, so it is genuinely once per device and can be replayed.
-    if (settings.showTutorial !== false) {
-      window.setTimeout(() => {
-        if (!modalBackdrop.classList.contains('open') && !vrActive) showTutorial();
-        else if (isFirstLaunch()) window.setTimeout(() => showTutorial(), 600);
-      }, 900);
-    }
-  });
-});
+/** What happens once the app is up: retire the boot overlay, open the launcher or the tour. */
+function finishBoot(): void {
+  const boot = element('boot');
+  boot.classList.add('done');
+  // Belt and braces with the CSS retirement: the overlay must never intercept a tap.
+  boot.setAttribute('aria-hidden', 'true');
+  boot.style.pointerEvents = 'none';
+  window.setTimeout(() => { boot.style.display = 'none'; }, 560);
+  // On a first visit the tour leads: the launcher stays shut until it is done or skipped,
+  // because two panels opening at once is exactly the clutter the tour is meant to explain.
+  if (isFirstLaunch() && settings.showTutorial !== false) {
+    toggleLauncher(false);
+  } else {
+    toggleLauncher(true);
+  }
+  // First visit: explain the gestures before dropping anyone into an empty room. The flag
+  // lives in the saved settings, so it is genuinely once per device and can be replayed.
+  if (settings.showTutorial !== false) {
+    window.setTimeout(() => {
+      if (!modalBackdrop.classList.contains('open') && !vrActive) showTutorial();
+      else if (isFirstLaunch()) window.setTimeout(() => showTutorial(), 600);
+    }, 900);
+  }
+
+}
+
+// The overlay is retired as early as possible, but never at the mercy of a single frame: if the
+// render loop is busy (a stalled camera, a slow model load) the double rAF can be delayed for
+// tens of seconds, leaving a full-screen "Preparing" panel that swallows every tap. A timer
+// guarantees it, and `finishBoot` is idempotent.
+let bootFinished = false;
+function finishBootOnce(): void {
+  if (bootFinished) return;
+  bootFinished = true;
+  finishBoot();
+}
+requestAnimationFrame(() => requestAnimationFrame(finishBootOnce));
+window.setTimeout(finishBootOnce, 2600);

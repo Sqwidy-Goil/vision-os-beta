@@ -25,6 +25,12 @@ describe('boot overlay', () => {
     expect(css).toMatch(/animation: boot-retire 0s linear 520ms forwards/);
   });
 
+  it('retires itself on a timer too, not only on a frame', () => {
+    // The render loop can be busy (camera start, model load); the overlay must not wait for it.
+    expect(main).toContain('window.setTimeout(finishBootOnce, 2600)');
+    expect(main).toMatch(/function finishBootOnce\(\): void \{\s*if \(bootFinished\) return;/);
+  });
+
   it('also hides it from script, so a stuck transition cannot block the UI', () => {
     expect(main).toMatch(/boot\.style\.pointerEvents = 'none'/);
     expect(main).toMatch(/boot\.style\.display = 'none'/);

@@ -152,3 +152,15 @@ VISION_BASE_URL=http://localhost:5173/VISI0N-OS-BETA/ node verification/redesign
   selon les capacités de l'appareil. Affiché au premier lancement (`isFirstLaunch()`), refermable
   (« Skip »), rejouable depuis Réglages → « Replay tutorial ».
 - Service worker v18 (bump de cache). 700 tests / 69 fichiers.
+
+## Barre du haut recadrée (publié)
+
+- La barre ne garde que **⋯ More tools · Settings · Enter VR** ; les six outils (motion, caméra
+  arrière, mains, modèle 3D, manettes, guide) vivent dans un popover `#topbar-more` (position fixed,
+  ancré au viewport, 44 px de haut par entrée, `placeTopbarMore()` le recale à chaque resize).
+- `.topbar` est plafonnée à `calc(100vw - 32px - safe-left - safe-right)`, la marque n'a plus de
+  `min-width: 160px`, les pastilles de statut s'effacent par paliers (1180 / 980 / 860 / 760 px)
+  et sous 470 px les boutons passent à 32 px : mesuré à 356 px de large, `scrollWidth == clientWidth`.
+- Le boot overlay est retiré par un timer (`finishBootOnce`, 2,6 s) en plus du double rAF : si la
+  boucle de rendu est occupée, l'écran « Preparing » ne bloque plus les taps.
+- `tests/topbarLayout.test.ts` (9 tests) + 1 test de plus dans `bootOverlay.test.ts` : 710 tests.
