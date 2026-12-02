@@ -1841,7 +1841,12 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
 
 requestAnimationFrame(() => {
   requestAnimationFrame(() => {
-    element('boot').classList.add('done');
+    const boot = element('boot');
+    boot.classList.add('done');
+    // Belt and braces with the CSS retirement: the overlay must never intercept a tap.
+    boot.setAttribute('aria-hidden', 'true');
+    boot.style.pointerEvents = 'none';
+    window.setTimeout(() => { boot.style.display = 'none'; }, 560);
     toggleLauncher(true);
   });
 });

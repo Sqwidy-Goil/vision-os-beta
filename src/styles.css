@@ -209,7 +209,11 @@ body.vr-mode .vr-hud { display: none; }
 body.vr-mode .toast, body.vr-mode .modal-backdrop, body.vr-mode .vr-hud, body.vr-mode .hand-layer { display: none !important; }
 
 .boot-screen { position: absolute; z-index: 100; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: radial-gradient(circle at center, var(--bg-glow), var(--bg-deep) 65%); transition: opacity 500ms ease, visibility 500ms; }
-.boot-screen.done { opacity: 0; visibility: hidden; }
+.boot-screen.done { opacity: 0; visibility: hidden; pointer-events: none; }
+/* Once the fade is over the overlay leaves the layout entirely: a hidden element that still
+   swallows clicks is the classic "first tap does nothing" bug on iOS. */
+.boot-screen.done { animation: boot-retire 0s linear 520ms forwards; }
+@keyframes boot-retire { to { display: none; } }
 .boot-mark { width: 72px; height: 72px; border-radius: 23px; display: grid; place-items: center; background: linear-gradient(135deg, var(--cyan), var(--blue), var(--violet)); color: #07111f; font-size: 38px; font-weight: 850; letter-spacing: -.08em; box-shadow: 0 0 60px rgba(var(--accent-rgb),.22); }
 .boot-copy { display: flex; flex-direction: column; align-items: center; gap: 7px; }
 .boot-copy strong { letter-spacing: .22em; font-size: 14px; }
