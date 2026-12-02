@@ -37,23 +37,8 @@
           <span id="spatial-status" class="status-pill muted"><i></i><span>Spatial off</span></span>
         </div>
         <div class="topbar-actions">
-          <button id="motion-button" class="icon-button" type="button" aria-label="Enable motion controls" aria-pressed="false" title="Motion controls">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/><circle cx="12" cy="12" r="4"/></svg>
-          </button>
-          <button id="camera-button" class="icon-button" type="button" aria-label="Enable rear camera" aria-pressed="false" title="Rear camera">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h4l2-3h4l2 3h4v13H4z"/><circle cx="12" cy="13" r="4"/></svg>
-          </button>
-          <button id="hands-button" class="icon-button" type="button" aria-label="Enable hand controls" aria-pressed="false" title="Hand controls">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12V5a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7c0 4-2.5 7-6.5 7H12c-2 0-3.2-.7-4.5-2.2L4 15.5a1.7 1.7 0 0 1 2.5-2.3L8 14.5Z"/></svg>
-          </button>
-          <button id="hand-model-button" class="icon-button" type="button" aria-label="Hide the 3D hand model" aria-pressed="true" title="3D hand model">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12V5a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7c0 4-2.5 7-6.5 7H12c-2 0-3.2-.7-4.5-2.2L4 15.5a1.7 1.7 0 0 1 2.5-2.3L8 14.5Z"/><path d="M3 21 21 3"/></svg>
-          </button>
-          <button id="device-button" class="icon-button" type="button" aria-label="Authorize Bluetooth devices" aria-pressed="false" title="Bluetooth devices and game controllers">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 7 8 10-4 4V3l4 4-8 10"/><path d="M5 6a8 8 0 0 0 0 12M19 6a8 8 0 0 1 0 12"/></svg>
-          </button>
-          <button id="guide-button" class="icon-button" type="button" aria-label="Open controls guide" title="Controls guide">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-1 .6-1.5 1-1.5 2M12 17h.01"/></svg>
+          <button id="more-button" class="icon-button" type="button" aria-label="More tools" aria-expanded="false" aria-controls="topbar-more" title="More tools">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="18" cy="12" r="1.4"/></svg>
           </button>
           <button id="settings-button" class="icon-button" type="button" aria-label="Open settings" aria-expanded="false" aria-controls="settings-panel" title="Settings">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/><path d="m19 13 2 1-2 3-2-1a7 7 0 0 1-3 1l-1 2h-4l-1-2a7 7 0 0 1-3-1l-2 1-2-3 2-1a7 7 0 0 1 0-4l-2-1 2-3 2 1a7 7 0 0 1 3-1l1-2h4l1 2a7 7 0 0 1 3 1l2-1 2 3-2 1a7 7 0 0 1 0 4Z"/></svg>
@@ -61,6 +46,32 @@
           <button id="vr-button" class="vr-button" type="button" aria-label="Enter VR" aria-pressed="false">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h18v8H3zM7 8l1-3h8l1 3"/><circle cx="7" cy="12" r="1.5"/><circle cx="17" cy="12" r="1.5"/></svg>
             <span>Enter VR</span>
+          </button>
+        </div>
+        <div id="topbar-more" class="topbar-more glass" role="toolbar" aria-label="More tools" aria-hidden="true" inert>
+          <button id="motion-button" class="more-item" type="button" aria-label="Enable motion controls" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/><circle cx="12" cy="12" r="4"/></svg>
+            <span>Motion look</span>
+          </button>
+          <button id="camera-button" class="more-item" type="button" aria-label="Enable rear camera" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h4l2-3h4l2 3h4v13H4z"/><circle cx="12" cy="13" r="4"/></svg>
+            <span>Rear camera</span>
+          </button>
+          <button id="hands-button" class="more-item" type="button" aria-label="Enable hand controls" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12V5a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7c0 4-2.5 7-6.5 7H12c-2 0-3.2-.7-4.5-2.2L4 15.5a1.7 1.7 0 0 1 2.5-2.3L8 14.5Z"/></svg>
+            <span>Hand controls</span>
+          </button>
+          <button id="hand-model-button" class="more-item" type="button" aria-label="Hide the 3D hand model" aria-pressed="true">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12V5a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7c0 4-2.5 7-6.5 7H12c-2 0-3.2-.7-4.5-2.2L4 15.5a1.7 1.7 0 0 1 2.5-2.3L8 14.5Z"/><path d="M3 21 21 3"/></svg>
+            <span>3D hand model</span>
+          </button>
+          <button id="device-button" class="more-item" type="button" aria-label="Authorize Bluetooth devices" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 7 8 10-4 4V3l4 4-8 10"/><path d="M5 6a8 8 0 0 0 0 12M19 6a8 8 0 0 1 0 12"/></svg>
+            <span>Controllers</span>
+          </button>
+          <button id="guide-button" class="more-item" type="button" aria-label="Open controls guide">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-1 .6-1.5 1-1.5 2M12 17h.01"/></svg>
+            <span>Controls guide</span>
           </button>
         </div>
       </header>
