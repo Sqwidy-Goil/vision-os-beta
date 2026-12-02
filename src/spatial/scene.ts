@@ -54,7 +54,7 @@ import { SpatialNotification } from './spatialNotification';
 import { StereoRenderer, undoLensDistortion } from './stereo';
 import { QuestRuntime, type QuestFrameResult } from './questRuntime';
 import { SpatialAudio } from './spatialAudio';
-import { assignSlots, focusOpacity, layoutSlots, type LayoutId } from './layouts';
+import { assignSlots, focusOpacity, layoutPoses, type LayoutId } from './layouts';
 import { SpatialTaskbar, type TaskbarAction } from './taskbar';
 import { SpatialWindow, type WindowHooks } from './window';
 import { restoreWindowState } from './windowState';
@@ -1453,24 +1453,28 @@ export class SpatialScene {
       return;
     }
     const distance = this.settings.vrDistance || 6;
-    const slots = layoutSlots(id, distance);
+    // "In front of you" means where you are looking: the layout is built from the head's yaw,
+    // so turning the head and re-applying it puts the row in the new direction instead of
+    // leaving it behind you.
+    const forward = new Vector3(0, 0, -1).applyQuaternion(this.headQuaternion);
+    const yaw = Math.atan2(forward.x, -forward.z);
+    const poses = layoutPoses(id, {
+      distance,
+      yaw,
+      center: { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z },
+    });
     const focused = [...windows].sort((a, b) => b.z - a.z)[0];
     const others = windows.filter((window) => window.id !== focused.id);
     const ordered = [focused, ...others];
-    const assigned = assignSlots(slots, 0);
+    const assigned = assignSlots(poses, 0, (slot) => slot.position);
     let placed = 0;
     ordered.forEach((window, index) => {
       const entry = assigned[index % assigned.length];
       if (!entry) return;
       const { slot } = entry;
-      const yaw = MathUtils.degToRad(slot.yaw);
       const pose = {
-        position: {
-          x: this.camera.position.x + slot.x * distance / 6,
-          y: this.camera.position.y + slot.y,
-          z: this.camera.position.z + slot.z * distance / 6,
-        },
-        quaternion: new Quaternion().setFromEuler(new Euler(0, yaw, 0, 'YXZ')),
+        position: { ...slot.position },
+        quaternion: new Quaternion().setFromEuler(new Euler(0, slot.yaw, 0, 'YXZ')),
         size: { width: window.size.width, height: window.size.height },
       };
       if (this.windowManager.setPose(window.id, pose)) placed += 1;

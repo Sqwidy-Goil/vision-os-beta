@@ -34,6 +34,40 @@ export const LAYOUTS: LayoutDefinition[] = [
   { id: 'surround', name: 'Surround', description: 'Up to six panels around you.', capacity: 6 },
 ];
 
+/**
+ * Places a layout in the viewer's own frame.
+ *
+ * Horizon OS arrangements are always built where the user is looking, not in world coordinates:
+ * turn your head, ask for "side by side" again, and the two panels appear in the new direction.
+ * `distance` is how far ahead the row sits; `yaw` is the viewer's heading in radians (0 = looking
+ * down −Z); `center` is the viewer's position. Returns one pose per slot, ready for the window
+ * manager.
+ */
+export function layoutPoses(
+  id: LayoutId,
+  options: { distance?: number; yaw?: number; center?: { x: number; y: number; z: number } } = {},
+): Array<{ position: { x: number; y: number; z: number }; yaw: number }> {
+  const distance = Math.min(12, Math.max(3, options.distance ?? 6));
+  const yaw = Number.isFinite(options.yaw) ? options.yaw! : 0;
+  const center = options.center ?? { x: 0, y: 0, z: 0 };
+  const sin = Math.sin(yaw);
+  const cos = Math.cos(yaw);
+  return layoutSlots(id, distance).map((slot) => {
+    // Slot coordinates are viewer-local: +x to the right, +y up, and a negative z for "in
+    // front", so the depth ahead of the viewer is simply |slot.z|.
+    const lateral = slot.x * distance / 6;
+    const depth = Math.abs(slot.z);
+    return {
+      position: {
+        x: center.x + lateral * cos + depth * sin,
+        y: center.y + slot.y,
+        z: center.z - lateral * sin + depth * cos,
+      },
+      yaw: yaw + (slot.yaw * Math.PI) / 180,
+    };
+  });
+}
+
 export function layoutDefinition(id: LayoutId): LayoutDefinition {
   return LAYOUTS.find((layout) => layout.id === id) ?? LAYOUTS[0];
 }
@@ -84,11 +118,16 @@ export function layoutSlots(id: LayoutId, distance = 6): LayoutSlot[] {
  * Assigns slots to windows. The focused window always gets the centre-most slot so the user
  * keeps looking at what they were doing (Horizon OS brings the active panel forward).
  */
-export function assignSlots(slots: LayoutSlot[], focusedIndex: number): Array<{ slot: LayoutSlot; focused: boolean }> {
+export function assignSlots<T>(slots: T[], focusedIndex: number, offsetOf?: (slot: T) => { x: number; y: number }): Array<{ slot: T; focused: boolean }> {
   if (!slots.length) return [];
-  const centreFirst = [...slots].sort((a, b) => Math.abs(a.x) + Math.abs(a.y) - (Math.abs(b.x) + Math.abs(b.y)));
-  const order = centreFirst;
-  return order.map((slot, index) => ({ slot, focused: index === focusedIndex }));
+  // Centre-most slots come first, so the focused window lands in the middle of the arrangement.
+  const offset = offsetOf ?? ((slot) => slot as unknown as { x: number; y: number });
+  const centreFirst = [...slots].sort((a, b) => {
+    const left = offset(a);
+    const right = offset(b);
+    return Math.abs(left.x) + Math.abs(left.y) - (Math.abs(right.x) + Math.abs(right.y));
+  });
+  return centreFirst.map((slot, index) => ({ slot, focused: index === focusedIndex }));
 }
 
 /**

@@ -127,7 +127,12 @@ VISION_BASE_URL=http://localhost:5173/VISI0N-OS-BETA/ node verification/redesign
   (titre, manifest, service worker **v17**).
 - **Vérifications** : `tsc --noEmit` 0 erreur, `vitest run` **666 tests / 59 fichiers** verts,
   `vite build` OK (base `/vision-os-beta/`), chargement navigateur sans erreur runtime.
-- **Non fait** : test physique iPhone Safari paysage ; publication GitHub (workflow en place, `dist/` prêt).
+- **Publié** : commits `7c07f45` (couche Quest), `7b9d89b` (lint CI), `ee3d123` (head-locked exact +
+  panneau Réglages ancré au viewport). Site à jour, workflow Pages vert, cache **v17**.
+- **Non fait** : test physique iPhone Safari paysage (seul l'utilisateur peut le faire).
+- **Annulé** : tentative de remplacement du modèle de mains 3D (solveur anatomique + modèle procédural,
+  2026-12-02) — abandonnée sur demande de l'utilisateur ; le dépôt est resté sur `ee3d123`, le modèle
+  `hand-cc0.glb` et la logique d'origine sont inchangés. Ne pas relancer sans demande explicite.
 
 ## 8. Reste à faire (honnête)
 
@@ -135,5 +140,5 @@ VISION_BASE_URL=http://localhost:5173/VISI0N-OS-BETA/ node verification/redesign
    `src/styles.css` conserve le style glass antérieur — harmonisation visuelle complète des panneaux à finir.
 2. Validation physique iPhone Safari paysage de CET état (refonte incluse) : non faite.
 3. Publication de la refonte : non faite (en ligne = `b5ba734` pré-refonte). Incrémenter le cache SW au moment venu.
-4. Légère inclinaison résiduelle des surfaces head-locked en VR visible dans les captures : préexistante
-   (présente aussi dans les captures publiées antérieures), non bloquante, à investiguer si polish supplémentaire.
+4. ~~Inclinaison résiduelle des surfaces head-locked~~ : **corrigée** (`ee3d123`, yeux et fenêtres utilisent
+   le quaternion de vue exact ; test `tests/sceneHeadLock.test.ts`).
