@@ -232,6 +232,10 @@ export class SpatialWindow {
     this.dirty = true;
   }
 
+  /**
+   * `cameraQuaternion` is the head orientation the panel should follow. The scene passes the
+   * exact view orientation (not the smoothed camera) so head-locked panels never lean.
+   */
   updateTransform(cameraPosition: Vector3, cameraQuaternion: Quaternion, vrActive: boolean): void {
     this.targetPosition.set(this.state.position.x, this.state.position.y, this.state.position.z);
     this.localQuaternion.set(this.state.quaternion.x, this.state.quaternion.y, this.state.quaternion.z, this.state.quaternion.w).normalize();

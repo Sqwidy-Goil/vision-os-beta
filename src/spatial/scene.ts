@@ -253,6 +253,7 @@ export class SpatialScene {
   private readonly spatialHands: SpatialHands;
   private readonly spatialNotification = new SpatialNotification();
   private readonly viewTarget = new Quaternion();
+  private readonly headQuaternion = new Quaternion();
   private readonly identityQuaternion = new Quaternion();
   private readonly manualQuaternion = new Quaternion();
   private readonly manualEuler = new Euler();
@@ -1230,6 +1231,10 @@ export class SpatialScene {
       const spatialFrame = this.latestSpatialFrame;
       const spatialPoseFresh = Boolean(spatialFrame && spatialFrame.capabilities.activeMode !== 'off' &&
         spatialFrame.trackingState !== 'lost' && time - spatialFrame.timestamp < 600);
+      // Head-locked panels use the final, un-smoothed view: the smoothing slerp above makes the
+      // camera trail the head by a few frames, and a panel attached to the trail visibly leans
+      // against the world in VR. This is the residual tilt noted in HANDOFF.
+      this.headQuaternion.copy(this.vrActive ? this.viewTarget : this.camera.quaternion);
       if (spatialPoseFresh && spatialFrame) {
         this.camera.position.set(...spatialFrame.pose.position);
       } else if (!this.vrActive) {
@@ -1237,7 +1242,9 @@ export class SpatialScene {
       }
       this.camera.updateMatrixWorld();
       this.updateSpatialAudio(time);
-      if (this.vrActive) this.stereo.updateCameras(this.camera.position, this.camera.quaternion);
+      // In VR the eyes render from the exact view quaternion: they were using the smoothed
+      // camera, which lags the head by a few frames and made every surface lean slightly.
+      if (this.vrActive) this.stereo.updateCameras(this.camera.position, this.headQuaternion);
 
       const distanceScale = this.vrActive ? this.settings.vrDistance / 6 : 1;
       this.windowManager.step(delta, {
@@ -1245,7 +1252,7 @@ export class SpatialScene {
         quaternion: { x: this.camera.quaternion.x, y: this.camera.quaternion.y, z: this.camera.quaternion.z, w: this.camera.quaternion.w },
       });
       for (const window of this.windows.values()) {
-        window.updateTransform(this.camera.position, this.camera.quaternion, this.vrActive);
+        window.updateTransform(this.camera.position, this.headQuaternion, this.vrActive);
         window.update(delta, time);
         window.render(time);
       }
