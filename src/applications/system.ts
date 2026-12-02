@@ -5,6 +5,9 @@ import { storage } from '../core/storage';
 import { getHandColor, getInterfacePalette, HAND_COLORS, INTERFACE_PALETTES } from '../core/theme';
 import { drawEmptyState, ellipsis, fillRoundedRect, roundedRect, WINDOW_CHROME_HEIGHT } from '../spatial/canvasUi';
 import { actionAt, drawButton, formatBytes, isTapEvent, registerCanvasAction, type CanvasAction } from './ui';
+import { SNAP_STEPS } from '../spatial/comfort';
+import { layoutDefinition, nextLayout } from '../spatial/layouts';
+import { recommendedDistance, VIEWER_PROFILES, viewerProfile } from '../spatial/viewerProfiles';
 
 const BROWSER_STATE_VERSION = 1;
 const MAX_BROWSER_HISTORY = 50;
@@ -589,6 +592,25 @@ export function createSettingsApp(context: ApplicationContext): ApplicationInsta
         { label: 'Window snapping', value: settings.windowSnapping ? 'Enabled' : 'Disabled', action: () => context.updateSettings({ windowSnapping: !settings.windowSnapping }) },
         { label: 'Interface sounds', value: settings.uiSoundEnabled ? 'Enabled' : 'Disabled', action: () => context.updateSettings({ uiSoundEnabled: !settings.uiSoundEnabled }) },
         { label: 'Sound volume', value: `${Math.round(settings.uiSoundVolume * 100)}%`, action: () => context.updateSettings({ uiSoundVolume: settings.uiSoundVolume >= 0.95 ? 0.1 : Math.min(1, settings.uiSoundVolume + 0.1) }) },
+        { label: 'Viewer profile', value: viewerProfile(settings.viewerProfile).name, action: () => {
+          const index = VIEWER_PROFILES.findIndex((profile) => profile.id === settings.viewerProfile);
+          const profile = VIEWER_PROFILES[(index + 1) % VIEWER_PROFILES.length];
+          context.updateSettings({ viewerProfile: profile.id, fov: profile.fov, distortion: profile.distortion, ipd: profile.ipd, vrDistance: recommendedDistance(profile) });
+        } },
+        { label: 'Guardian boundary', value: settings.guardianEnabled ? `On • ${settings.guardianConeDegrees}°` : 'Off', action: () => context.updateSettings({ guardianEnabled: !settings.guardianEnabled }) },
+        { label: 'Guardian cone', value: `${settings.guardianConeDegrees}°`, action: () => context.updateSettings({ guardianConeDegrees: settings.guardianConeDegrees >= 320 ? 120 : settings.guardianConeDegrees + 20 }) },
+        { label: 'Comfort turning', value: settings.turnMode === 'snap' ? `Snap ${settings.snapDegrees}°` : 'Smooth', action: () => context.updateSettings(settings.turnMode === 'snap'
+          ? { turnMode: 'smooth' }
+          : { turnMode: 'snap', snapDegrees: SNAP_STEPS[(SNAP_STEPS.indexOf(settings.snapDegrees as (typeof SNAP_STEPS)[number]) + 1) % SNAP_STEPS.length] }) },
+        { label: 'Rotation vignette', value: settings.vignetteComfort, action: () => context.updateSettings({ vignetteComfort: settings.vignetteComfort === 'off' ? 'subtle' : settings.vignetteComfort === 'subtle' ? 'strong' : 'off' }) },
+        { label: 'Horizon lock', value: settings.horizonLock ? 'Locked level' : 'Free tilt', action: () => context.updateSettings({ horizonLock: !settings.horizonLock }) },
+        { label: 'Motion gain', value: `${Math.round(settings.motionGain * 100)}%`, action: () => context.updateSettings({ motionGain: settings.motionGain >= 1.45 ? 0.6 : Math.round((settings.motionGain + 0.2) * 10) / 10 }) },
+        { label: 'Stereo comfort', value: settings.stereoComfort ? 'Gentle IPD' : 'Native IPD', action: () => context.updateSettings({ stereoComfort: !settings.stereoComfort }) },
+        { label: 'Spatial audio', value: settings.spatialAudio ? 'Positional' : 'Stereo only', action: () => context.updateSettings({ spatialAudio: !settings.spatialAudio }) },
+        { label: 'Default multitasking layout', value: layoutDefinition(settings.preferredLayout).name, action: () => context.updateSettings({ preferredLayout: nextLayout(settings.preferredLayout) }) },
+        { label: 'Unfocused window dimming', value: `${Math.round(settings.focusDimming * 100)}%`, action: () => context.updateSettings({ focusDimming: settings.focusDimming >= 0.55 ? 0 : Math.round((settings.focusDimming + 0.15) * 100) / 100 }) },
+        { label: 'Comfort HUD in VR', value: settings.showComfortHud ? 'Shown' : 'Hidden', action: () => context.updateSettings({ showComfortHud: !settings.showComfortHud }) },
+        { label: 'Environment ambience', value: settings.environmentAmbient ? 'On' : 'Off', action: () => context.updateSettings({ environmentAmbient: !settings.environmentAmbient }) },
         { label: 'Bluetooth & gamepad', value: context.getDeviceStatus?.() ?? 'Detect controllers', action: () => { void context.requestDeviceAccess?.(); } },
         { label: 'External LiDAR companion', value: settings.companionEnabled ? 'Enabled' : 'Disabled', action: () => context.updateSettings({ companionEnabled: !settings.companionEnabled }) },
       ];
@@ -597,19 +619,20 @@ export function createSettingsApp(context: ApplicationContext): ApplicationInsta
       page = Math.min(page, pages - 1);
       const textWidth = Math.max(1, width - 184);
       const footer = settingsFooterLayout(width, height);
-      ctx.fillStyle = '#9aacc4';
-      ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
-      ctx.fillText('Interface, spatial analysis, windows, hands and Cardboard • saved locally', 18, 28);
+      const accent = getInterfacePalette(settings.palette).accent;
+      ctx.fillStyle = '#b6c1d2';
+      ctx.font = '500 14px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.fillText(ellipsis(ctx, 'Make this space yours  /  Saved on this device', width - 36), 18, 28);
       rows.slice(page * pageSize, (page + 1) * pageSize).forEach((row, index) => {
         const y = 44 + index * 64;
-        fillRoundedRect(ctx, 16, y, width - 32, 56, 12, 'rgba(255,255,255,.045)');
-        ctx.fillStyle = '#dce7f7';
-        ctx.font = '600 12px -apple-system, BlinkMacSystemFont, sans-serif';
-        ctx.fillText(ellipsis(ctx, row.label, textWidth), 30, y + 22, textWidth);
-        ctx.fillStyle = '#e8f5f5';
-        ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
-        ctx.fillText(ellipsis(ctx, row.value, textWidth), 30, y + 41, textWidth);
-        actions.push(drawButton(ctx, width - 142, y + 11, 112, 34, 'Adjust', row.action, false, '#75e7ff', row.label !== 'Bluetooth & gamepad' || Boolean(context.requestDeviceAccess)));
+        fillRoundedRect(ctx, 16, y, width - 32, 56, 16, 'rgba(225,235,255,.055)');
+        ctx.fillStyle = '#edf2fb';
+        ctx.font = '600 18px -apple-system, BlinkMacSystemFont, sans-serif';
+        ctx.fillText(ellipsis(ctx, row.label, textWidth), 30, y + 23, textWidth);
+        ctx.fillStyle = accent;
+        ctx.font = '500 14px -apple-system, BlinkMacSystemFont, sans-serif';
+        ctx.fillText(ellipsis(ctx, row.value, textWidth), 30, y + 43, textWidth);
+        actions.push(drawButton(ctx, width - 142, y + 6, 112, 44, 'Adjust', row.action, false, accent, row.label !== 'Bluetooth & gamepad' || Boolean(context.requestDeviceAccess)));
       });
       const [recalibrate, previous, next] = footer;
       actions.push(drawButton(ctx, recalibrate.x, recalibrate.y, recalibrate.width, recalibrate.height, 'Recalibrate orientation', () => context.recalibrate()));
@@ -773,10 +796,10 @@ export function createEnvironmentsApp(context: ApplicationContext): ApplicationI
         ctx.lineWidth = settings.environment === environment.id ? 2 : 1;
         ctx.stroke();
         ctx.fillStyle = '#f4f8ff';
-        ctx.font = '600 16px -apple-system, BlinkMacSystemFont, sans-serif';
+        ctx.font = '600 22px -apple-system, BlinkMacSystemFont, sans-serif';
         ctx.fillText(ellipsis(ctx, environment.name, cardWidth - 36), x + 18, y + 32, cardWidth - 36);
-        ctx.fillStyle = 'rgba(220,231,247,.76)';
-        ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
+        ctx.fillStyle = '#c1ccdc';
+        ctx.font = '500 14px -apple-system, BlinkMacSystemFont, sans-serif';
         ctx.fillText(ellipsis(ctx, environment.detail, cardWidth - 36), x + 18, y + 51, cardWidth - 36);
         if (environment.gallery) {
           actions.push(drawButton(ctx, x + 16, y + cardHeight - 46, cardWidth - 32, 32, 'Open gallery', () => importFromGallery(pageSize), false, environment.colors[1], !context.isVrActive()));

@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, type AppSettings, type CameraRotation, type EnvironmentId, type HandColorId, type InterfacePaletteId, type KeyboardLayout, type QualityMode, type SpatialMode, type TaskbarMode, type WindowPoseState } from '../types';
+import { DEFAULT_SETTINGS, type AppSettings, type CameraRotation, type EnvironmentId, type HandColorId, type InterfacePaletteId, type KeyboardLayout, type LayoutIdSetting, type QualityMode, type SpatialMode, type TaskbarMode, type WindowPoseState } from '../types';
 import { restoreWindowState } from '../spatial/windowState';
 
 const SETTINGS_KEY = 'vision.settings.v1';
@@ -8,7 +8,11 @@ const QUALITIES: QualityMode[] = ['auto', 'high', 'low'];
 const SPATIAL_MODES: SpatialMode[] = ['off', 'economy', 'camera', 'full'];
 const KEYBOARD_LAYOUTS: KeyboardLayout[] = ['azerty', 'qwerty'];
 const TASKBAR_MODES: TaskbarMode[] = ['follow', 'world'];
-const INTERFACE_PALETTES: InterfacePaletteId[] = ['glacier', 'lagoon', 'sunset', 'orchid', 'citrus', 'graphite'];
+const INTERFACE_PALETTES: InterfacePaletteId[] = ['aurora', 'graphite', 'glacier', 'lagoon', 'sunset', 'orchid', 'citrus'];
+const LAYOUT_SETTINGS: LayoutIdSetting[] = ['focus', 'side-by-side', 'grid', 'surround'];
+const SNAP_DEGREES = [15, 30, 45, 90];
+const VIGNETTE_LEVELS: AppSettings['vignetteComfort'][] = ['off', 'subtle', 'strong'];
+const VIEWER_IDS = ['cardboard-v2', 'cardboard-v1', 'quest-like', 'box-wide', 'custom'];
 const HAND_COLORS: HandColorId[] = ['beige', 'light', 'tan', 'brown', 'dark', 'porcelain'];
 const CAMERA_ROTATIONS: CameraRotation[] = [0, 90, 180, 270];
 const WINDOW_RECORD_KEYS = [
@@ -95,6 +99,21 @@ export function sanitizeSettings(value: unknown): AppSettings {
     companionEnabled: settings.companionEnabled === true,
     uiSoundEnabled: settings.uiSoundEnabled !== false,
     uiSoundVolume: finite(settings.uiSoundVolume, DEFAULT_SETTINGS.uiSoundVolume, 0, 1),
+    viewerProfile: VIEWER_IDS.includes(settings.viewerProfile as string) ? settings.viewerProfile as string : DEFAULT_SETTINGS.viewerProfile,
+    guardianEnabled: settings.guardianEnabled !== false,
+    guardianConeDegrees: finite(settings.guardianConeDegrees, DEFAULT_SETTINGS.guardianConeDegrees, 60, 340),
+    turnMode: settings.turnMode === 'smooth' ? 'smooth' : 'snap',
+    snapDegrees: SNAP_DEGREES.includes(settings.snapDegrees as number) ? settings.snapDegrees as number : DEFAULT_SETTINGS.snapDegrees,
+    vignetteComfort: VIGNETTE_LEVELS.includes(settings.vignetteComfort as AppSettings['vignetteComfort']) ? settings.vignetteComfort as AppSettings['vignetteComfort'] : DEFAULT_SETTINGS.vignetteComfort,
+    horizonLock: settings.horizonLock === true,
+    motionGain: finite(settings.motionGain, DEFAULT_SETTINGS.motionGain, 0.4, 1.5),
+    stereoComfort: settings.stereoComfort === true,
+    spatialAudio: settings.spatialAudio !== false,
+    preferredLayout: LAYOUT_SETTINGS.includes(settings.preferredLayout as LayoutIdSetting) ? settings.preferredLayout as LayoutIdSetting : DEFAULT_SETTINGS.preferredLayout,
+    focusDimming: finite(settings.focusDimming, DEFAULT_SETTINGS.focusDimming, 0, 0.6),
+    handCasting: settings.handCasting === true,
+    showComfortHud: settings.showComfortHud !== false,
+    environmentAmbient: settings.environmentAmbient !== false,
   };
 }
 

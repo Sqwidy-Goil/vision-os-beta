@@ -26,6 +26,7 @@ afterEach(() => {
 });
 
 function createTestWindow(appState: unknown = { value: 1 }, orientation?: WindowState['quaternion'], settings: Partial<AppSettings> = {}) {
+  vi.stubGlobal('Path2D', class {});
   const gradient = { addColorStop: vi.fn() };
   const context = {
     globalAlpha: 1,
@@ -39,6 +40,7 @@ function createTestWindow(appState: unknown = { value: 1 }, orientation?: Window
     rect: vi.fn(),
     clip: vi.fn(),
     translate: vi.fn(),
+    scale: vi.fn(),
     arc: vi.fn(),
     fill: vi.fn(),
     stroke: vi.fn(),
@@ -84,7 +86,7 @@ function createTestWindow(appState: unknown = { value: 1 }, orientation?: Window
   if (orientation) state.quaternion = orientation;
   const window = new SpatialWindow(state, definition, hooks, { append: vi.fn() } as unknown as HTMLElement);
   openWindows.push(window);
-  return { window, hooks, instance };
+  return { window, hooks, instance, context };
 }
 
 describe('spatial window state', () => {
@@ -307,19 +309,24 @@ describe('spatial window state', () => {
     expect(near.window.group.position.toArray()).toEqual([1.5, -0.5, -7]);
   });
 
-  it('applies glass transparency to application content as well as chrome', () => {
+  it('keeps application content opaque while glass transparency fades the chrome', () => {
     const opaque = createTestWindow({}, undefined, { glassTransparency: 0 });
     const clear = createTestWindow({}, undefined, { glassTransparency: 1 });
-    const alphas: number[] = [];
-    for (const { window, instance } of [opaque, clear]) {
-      (instance.render as ReturnType<typeof vi.fn>).mockImplementation((context: CanvasRenderingContext2D) => {
-        alphas.push(context.globalAlpha);
+    const contentAlphas: number[] = [];
+    const chromeAlphas: number[] = [];
+    for (const { window, instance, context } of [opaque, clear]) {
+      (instance.render as ReturnType<typeof vi.fn>).mockImplementation((renderContext: CanvasRenderingContext2D) => {
+        contentAlphas.push(renderContext.globalAlpha);
       });
       window.render(0, true);
+      const gradient = (context.createLinearGradient as ReturnType<typeof vi.fn>).mock.results[0].value as { addColorStop: ReturnType<typeof vi.fn> };
+      const stop = String(gradient.addColorStop.mock.calls[0][1]);
+      chromeAlphas.push(Number(stop.match(/,([\d.]+)\)$/)?.[1]));
     }
-    expect(alphas[0]).toBeCloseTo(0.98);
-    expect(alphas[1]).toBeCloseTo(0.5);
-    expect(alphas[1]).toBeLessThan(alphas[0]);
+    expect(contentAlphas).toEqual([1, 1]);
+    expect(chromeAlphas[0]).toBeCloseTo(0.96);
+    expect(chromeAlphas[1]).toBeCloseTo(0.74);
+    expect(chromeAlphas[1]).toBeLessThan(chromeAlphas[0]);
   });
 
   it('restores the full pose after maximize and applies local-axis roll', () => {
@@ -373,6 +380,7 @@ describe('spatial window state', () => {
       save: vi.fn(),
       restore: vi.fn(),
       translate: vi.fn(),
+    scale: vi.fn(),
       rect: vi.fn(),
       clip: vi.fn(),
       beginPath: vi.fn(),

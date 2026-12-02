@@ -1,6 +1,7 @@
 import { CanvasTexture, DoubleSide, Group, LinearFilter, Mesh, MeshBasicMaterial, PlaneGeometry, Quaternion, SRGBColorSpace, Vector3 } from 'three';
 import type { ApplicationDefinition, TaskbarMode, WindowPoseState } from '../types';
 import { ellipsis, fillRoundedRect, roundedRect } from './canvasUi';
+import { drawInterfaceIcon } from './interfaceIcons';
 
 export type TaskbarCommand =
   | 'exit'
@@ -432,56 +433,30 @@ export class SpatialTaskbar {
     const context = this.context;
     const transparency = Math.min(1, Math.max(0, finite(this.getTransparency(), 0.78)));
     const accent = this.getAccent?.() ?? '#75e7ff';
-    const alpha = 0.035 + (1 - transparency) * 0.5;
-    const accentAlpha = Math.round(alpha * 0.42 * 255).toString(16).padStart(2, '0');
+    const alpha = 0.97 - transparency * 0.18;
     context.clearRect(0, 0, TASKBAR_CANVAS_WIDTH, TASKBAR_CANVAS_HEIGHT);
     context.save();
-    const glass = context.createLinearGradient(0, 0, TASKBAR_CANVAS_WIDTH, TASKBAR_CANVAS_HEIGHT);
-    glass.addColorStop(0, `rgba(242,248,255,${alpha * 0.72})`);
-    glass.addColorStop(0.16, `rgba(24,30,38,${alpha * 0.7})`);
-    glass.addColorStop(0.52, `${accent}${accentAlpha}`);
-    glass.addColorStop(0.86, `rgba(50,62,78,${alpha * 0.58})`);
-    glass.addColorStop(1, `rgba(235,246,255,${alpha * 0.78})`);
-    fillRoundedRect(context, 2, 2, TASKBAR_CANVAS_WIDTH - 4, TASKBAR_CANVAS_HEIGHT - 4, 70, glass);
-
-    context.save();
-    roundedRect(context, 5, 5, TASKBAR_CANVAS_WIDTH - 10, TASKBAR_CANVAS_HEIGHT - 10, 66);
-    context.clip();
-    const reflection = context.createRadialGradient(TASKBAR_CANVAS_WIDTH * 0.38, -90, 10, TASKBAR_CANVAS_WIDTH * 0.38, -90, TASKBAR_CANVAS_WIDTH * 0.58);
-    reflection.addColorStop(0, `${accent}38`);
-    reflection.addColorStop(0.42, `rgba(205,232,255,${alpha * 0.28})`);
-    reflection.addColorStop(1, 'rgba(255,255,255,0)');
-    context.fillStyle = reflection;
-    context.fillRect(0, 0, TASKBAR_CANVAS_WIDTH, TASKBAR_CANVAS_HEIGHT);
-    const edgeReflection = context.createLinearGradient(0, 0, TASKBAR_CANVAS_WIDTH, 0);
-    edgeReflection.addColorStop(0, 'rgba(255,255,255,0.22)');
-    edgeReflection.addColorStop(0.08, 'rgba(255,255,255,0.015)');
-    edgeReflection.addColorStop(0.92, 'rgba(255,255,255,0.015)');
-    edgeReflection.addColorStop(1, 'rgba(255,255,255,0.2)');
-    context.fillStyle = edgeReflection;
-    context.fillRect(0, 0, TASKBAR_CANVAS_WIDTH, TASKBAR_CANVAS_HEIGHT);
-    context.restore();
-
-    roundedRect(context, 3, 3, TASKBAR_CANVAS_WIDTH - 6, TASKBAR_CANVAS_HEIGHT - 6, 68);
-    context.strokeStyle = `${accent}6b`;
-    context.lineWidth = 3;
-    context.stroke();
-    roundedRect(context, 9, 9, TASKBAR_CANVAS_WIDTH - 18, TASKBAR_CANVAS_HEIGHT - 18, 60);
-    context.strokeStyle = 'rgba(180,220,255,0.1)';
+    const glass = context.createLinearGradient(0, 0, 0, TASKBAR_CANVAS_HEIGHT);
+    glass.addColorStop(0, `rgba(45,51,62,${alpha})`);
+    glass.addColorStop(1, `rgba(22,26,34,${alpha})`);
+    fillRoundedRect(context, 2, 2, TASKBAR_CANVAS_WIDTH - 4, TASKBAR_CANVAS_HEIGHT - 4, 64, glass);
+    roundedRect(context, 3, 3, TASKBAR_CANVAS_WIDTH - 6, TASKBAR_CANVAS_HEIGHT - 6, 63);
+    context.strokeStyle = 'rgba(230,238,255,0.23)';
     context.lineWidth = 2;
     context.stroke();
+    fillRoundedRect(context, TASKBAR_CANVAS_WIDTH / 2 - 44, TASKBAR_CANVAS_HEIGHT - 10, 88, 3, 1.5, 'rgba(230,238,255,0.25)');
 
-    context.fillStyle = accent;
-    context.font = '700 18px -apple-system, BlinkMacSystemFont, sans-serif';
+    context.fillStyle = '#eaf0fa';
+    context.font = '600 23px -apple-system, BlinkMacSystemFont, sans-serif';
     context.textAlign = 'left';
     context.textBaseline = 'middle';
-    context.fillText('VISI0N OS', 32, 36);
+    context.fillText('VISI0N', 40, 36);
     context.textAlign = 'right';
-    context.fillStyle = 'rgba(255,255,255,0.56)';
-    context.font = '600 16px -apple-system, BlinkMacSystemFont, sans-serif';
-    const sectionTitle = this.section === 'apps' ? 'APPLICATIONS' : this.section === 'controls' ? 'SPATIAL CONTROLS' : 'PINCH TO SELECT • HANDS ONLY';
-    const modeTitle = this.mode === 'world' ? 'WORLD ANCHOR' : 'FOLLOW';
-    context.fillText(`${sectionTitle} • ${modeTitle}`, TASKBAR_CANVAS_WIDTH - 32, 36);
+    context.fillStyle = '#b8c3d5';
+    context.font = '500 20px -apple-system, BlinkMacSystemFont, sans-serif';
+    const sectionTitle = this.section === 'apps' ? 'Your apps' : this.section === 'controls' ? 'Quick controls' : 'Point & pinch';
+    const modeTitle = this.mode === 'world' ? 'World anchored' : 'Follows you';
+    context.fillText(`${sectionTitle}  /  ${modeTitle}`, TASKBAR_CANVAS_WIDTH - 40, 36);
     context.textAlign = 'left';
 
     const status = this.getSystemStatus?.();
@@ -492,7 +467,7 @@ export class SpatialTaskbar {
       const pillX = (TASKBAR_CANVAS_WIDTH - pillWidth) / 2;
       fillRoundedRect(context, pillX, 12, pillWidth, 44, 22, 'rgba(10,14,20,0.5)');
       roundedRect(context, pillX, 12, pillWidth, 44, 22);
-      context.strokeStyle = 'rgba(180,220,255,0.16)';
+      context.strokeStyle = `${accent}30`;
       context.lineWidth = 2;
       context.stroke();
       context.fillStyle = '#eaf2fa';
@@ -614,25 +589,28 @@ export class SpatialTaskbar {
     const context = this.context;
     context.save();
     context.globalAlpha = disabled ? 0.32 : 1;
+    fillRoundedRect(context, x, y, width, height, 28, hovered ? 'rgba(230,238,255,0.15)' : 'rgba(230,238,255,0.025)');
     if (hovered) {
-      context.globalAlpha = 0.22;
-      fillRoundedRect(context, x, y, width, height, 30, item.color);
-      context.globalAlpha = 1;
-    } else {
-      fillRoundedRect(context, x, y, width, height, 30, 'rgba(255,255,255,0.055)');
+      roundedRect(context, x, y, width, height, 28);
+      context.strokeStyle = `${item.color}b0`;
+      context.lineWidth = 2;
+      context.stroke();
     }
-    roundedRect(context, x, y, width, height, 30);
-    context.strokeStyle = hovered ? item.color : 'rgba(255,255,255,0.13)';
-    context.lineWidth = hovered ? 3 : 2;
-    context.stroke();
+    const appTile = item.action.type === 'app' || item.id === 'apps' || item.id === 'main';
+    const center = x + width / 2;
+    if (appTile) {
+      const tile = context.createLinearGradient(center - 38, y + 20, center + 38, y + 96);
+      tile.addColorStop(0, item.color);
+      tile.addColorStop(1, `${item.color}ac`);
+      fillRoundedRect(context, center - 38, y + 20, 76, 76, 23, tile);
+    }
+    const iconId = item.action.type === 'app' ? item.action.appId : item.id;
+    drawInterfaceIcon(context, iconId, center - 24, y + 34, 48, appTile ? '#182439' : item.id === 'exit' ? '#ffb3bc' : '#e8effb');
     context.textAlign = 'center';
     context.textBaseline = 'middle';
-    context.fillStyle = item.color;
-    context.font = '600 68px -apple-system, BlinkMacSystemFont, sans-serif';
-    context.fillText(item.icon, x + width / 2, y + 68);
-    context.fillStyle = '#f2f6fc';
-    context.font = '650 24px -apple-system, BlinkMacSystemFont, sans-serif';
-    context.fillText(ellipsis(context, item.label, width - 24), x + width / 2, y + 132);
+    context.fillStyle = hovered ? '#ffffff' : '#e0e7f3';
+    context.font = '500 26px -apple-system, BlinkMacSystemFont, sans-serif';
+    context.fillText(ellipsis(context, item.label, width - 20), center, y + 132);
     context.restore();
     if (!disabled) this.regions.push({ x, y, width, height, item });
   }

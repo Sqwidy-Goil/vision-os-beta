@@ -10,7 +10,7 @@ import {
   SRGBColorSpace,
   Vector3,
 } from 'three';
-import { fillRoundedRect, roundedRect } from './canvasUi';
+import { ellipsis, fillRoundedRect, roundedRect } from './canvasUi';
 
 const WIDTH = 1024;
 const HEIGHT = 160;
@@ -105,7 +105,21 @@ export class SpatialNotification {
     context.fillStyle = '#f0f6fc';
     context.font = '600 25px -apple-system, BlinkMacSystemFont, sans-serif';
     context.textBaseline = 'middle';
-    context.fillText(this.message, 88, HEIGHT / 2, WIDTH - 120);
+    const maxWidth = WIDTH - 120;
+    const words = this.message.split(' ');
+    let first = '';
+    let index = 0;
+    while (index < words.length) {
+      const candidate = first ? `${first} ${words[index]}` : words[index];
+      if (first && context.measureText(candidate).width > maxWidth) break;
+      first = candidate;
+      index += 1;
+    }
+    first = ellipsis(context, first, maxWidth);
+    const second = ellipsis(context, words.slice(index).join(' '), maxWidth);
+    const top = second ? HEIGHT / 2 - 17 : HEIGHT / 2;
+    context.fillText(first, 88, top);
+    if (second) context.fillText(second, 88, top + 34);
     this.texture.needsUpdate = true;
     this.dirty = false;
   }

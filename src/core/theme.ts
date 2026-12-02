@@ -12,12 +12,13 @@ export interface InterfacePaletteDefinition {
 }
 
 export const INTERFACE_PALETTES: readonly InterfacePaletteDefinition[] = [
+  { id: 'aurora', name: 'Aurora', accent: '#7ff3e0', secondary: '#8fd4ff', background: '#070d12', backgroundMid: '#0b141b', backgroundDeep: '#03070a', backgroundGlow: '#1d3a44' },
+  { id: 'graphite', name: 'Graphite', accent: '#e6e8ee', secondary: '#9fb4cc', background: '#08090b', backgroundMid: '#111317', backgroundDeep: '#040506', backgroundGlow: '#262b33' },
   { id: 'glacier', name: 'Glacier', accent: '#75e7ff', secondary: '#9fc5ff', background: '#0b0e12', backgroundMid: '#0c1014', backgroundDeep: '#05070a', backgroundGlow: '#20252b' },
   { id: 'lagoon', name: 'Lagoon', accent: '#78f0d0', secondary: '#75e7ff', background: '#071310', backgroundMid: '#0a1a17', backgroundDeep: '#030a08', backgroundGlow: '#12332c' },
   { id: 'sunset', name: 'Sunset', accent: '#ffb37c', secondary: '#ff8f9d', background: '#160d0d', backgroundMid: '#211314', backgroundDeep: '#090405', backgroundGlow: '#45242a' },
   { id: 'orchid', name: 'Orchid', accent: '#c7a6ff', secondary: '#f59cff', background: '#100b18', backgroundMid: '#181023', backgroundDeep: '#060309', backgroundGlow: '#32204b' },
   { id: 'citrus', name: 'Citrus', accent: '#ffe08a', secondary: '#78f0a8', background: '#151208', backgroundMid: '#211c0d', backgroundDeep: '#080602', backgroundGlow: '#40351a' },
-  { id: 'graphite', name: 'Graphite', accent: '#d7dce2', secondary: '#9fc5ff', background: '#0d0f12', backgroundMid: '#14171b', backgroundDeep: '#050607', backgroundGlow: '#292d33' },
 ];
 
 export interface HandColorDefinition {

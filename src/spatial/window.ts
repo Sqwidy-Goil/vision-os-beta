@@ -99,6 +99,7 @@ export class SpatialWindow {
           accent: { value: new Color(this.interfaceAccent) },
           time: { value: 0 },
           transparency: { value: this.glassTransparency },
+          focusDim: { value: 1 },
         },
         vertexShader: `
           varying vec2 vUv;
@@ -113,6 +114,7 @@ export class SpatialWindow {
           uniform vec3 accent;
           uniform float time;
           uniform float transparency;
+          uniform float focusDim;
           float roundedBox(vec2 p, vec2 b, float r) {
             vec2 q = abs(p) - b + r;
             return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
@@ -130,7 +132,7 @@ export class SpatialWindow {
             vec3 color = mix(neutral, accent, 0.035 + fresnel * 0.08);
             color += vec3(sweep * 0.16 + innerRim * 0.08);
             float alpha = 0.012 + rim * (0.22 + (1.0 - transparency) * 0.34) + innerRim * 0.06 + sweep * 0.035;
-            gl_FragColor = vec4(color, mask * alpha);
+            gl_FragColor = vec4(color, mask * alpha * focusDim);
           }
         `,
       }),
@@ -138,7 +140,7 @@ export class SpatialWindow {
     this.frame.position.z = -0.012;
     this.surface = new Mesh(
       new PlaneGeometry(1, 1),
-      new MeshBasicMaterial({ map: this.texture, transparent: true, side: DoubleSide, depthWrite: false }),
+      new MeshBasicMaterial({ map: this.texture, transparent: true, side: DoubleSide, depthWrite: false, toneMapped: false }),
     );
     this.surface.userData.windowId = state.id;
     this.group.add(this.frame, this.surface);
@@ -254,7 +256,7 @@ export class SpatialWindow {
     context.clearRect(0, 0, canvas.width, canvas.height);
     drawWindowChrome(context, canvas.width, canvas.height, this.state, this.definition.color, this.glassTransparency, this.hoveredAction ?? undefined, this.interfaceAccent);
     context.save();
-    context.globalAlpha = 0.98 - this.glassTransparency * 0.48;
+    context.globalAlpha = 1;
     context.beginPath();
     context.rect(0, WINDOW_CHROME_HEIGHT, canvas.width, canvas.height - WINDOW_CHROME_HEIGHT);
     context.clip();
@@ -310,6 +312,17 @@ export class SpatialWindow {
   setGlassTransparency(value: number): void {
     this.glassTransparency = value;
     this.frame.material.uniforms.transparency.value = value;
+    this.dirty = true;
+  }
+
+  /**
+   * Horizon OS dims the panels that are not focused so the active one reads first. 1 = untouched.
+   */
+  setFocusDim(opacity: number): void {
+    const value = Number.isFinite(opacity) ? Math.min(1, Math.max(0.2, opacity)) : 1;
+    this.frame.material.uniforms.focusDim.value = value;
+    this.surface.material.opacity = value;
+    this.surface.material.transparent = value < 1;
     this.dirty = true;
   }
 

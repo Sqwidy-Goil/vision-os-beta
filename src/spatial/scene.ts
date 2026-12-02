@@ -52,6 +52,9 @@ import { SpatialInput } from './spatialInput';
 import { SpatialHands } from './spatialHands';
 import { SpatialNotification } from './spatialNotification';
 import { StereoRenderer, undoLensDistortion } from './stereo';
+import { QuestRuntime, type QuestFrameResult } from './questRuntime';
+import { SpatialAudio } from './spatialAudio';
+import { assignSlots, focusOpacity, layoutSlots, type LayoutId } from './layouts';
 import { SpatialTaskbar, type TaskbarAction } from './taskbar';
 import { SpatialWindow, type WindowHooks } from './window';
 import { restoreWindowState } from './windowState';
@@ -296,6 +299,15 @@ export class SpatialScene {
   private systemBattery: string | null = null;
   private pixelRatio = 1;
   private maxPixelRatio = 1;
+  private readonly quest = new QuestRuntime();
+  private questFrame: QuestFrameResult | null = null;
+  private lastQuestYaw = 0;
+  private lastGuardianWarningAt = 0;
+  private vignetteOverlay: HTMLDivElement | null = null;
+  private readonly spatialAudio = new SpatialAudio();
+  private lastAudioTick = 0;
+  private lastAudioPan = 0;
+  private audioListenerKey = '';
   private fpsElapsed = 0;
   private fpsFrames = 0;
   private hoveredWindow: SpatialWindow | null = null;
@@ -570,7 +582,25 @@ export class SpatialScene {
     uiSound.configure(settings);
     this.companionClient.setEnabled(settings.companionEnabled);
     this.motion.sensitivity = settings.motionSensitivity;
-    this.stereo.setSettings(settings.ipd, settings.fov, settings.distortion);
+    this.quest.configure({
+      viewerProfile: settings.viewerProfile,
+      guardianEnabled: settings.guardianEnabled,
+      guardianConeDegrees: settings.guardianConeDegrees,
+      turnMode: settings.turnMode,
+      snapDegrees: settings.snapDegrees,
+      vignetteComfort: settings.vignetteComfort,
+      horizonLock: settings.horizonLock,
+      motionGain: settings.motionGain,
+      stereoComfort: settings.stereoComfort,
+    });
+    const eye = this.quest.eyeGeometry(this.stereo.leftCamera.aspect || 1.6);
+    // The viewer profile owns the lens geometry; the manual ipd/fov/distortion sliders still
+    // win when the user has tuned them, so nothing they set before is lost.
+    this.stereo.setSettings(
+      settings.viewerProfile && settings.viewerProfile !== 'custom' ? eye.ipd : settings.ipd,
+      settings.viewerProfile && settings.viewerProfile !== 'custom' ? eye.fov : settings.fov,
+      settings.viewerProfile && settings.viewerProfile !== 'custom' ? eye.distortion : settings.distortion,
+    );
     this.renderer.toneMapping = settings.environment === 'camera' ? NoToneMapping : ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = settings.environmentExposure;
     this.handInteractions.forEach((interaction) => interaction.configure({ dwellTime: settings.dwellTime, movementThreshold: 20 }));
@@ -622,6 +652,7 @@ export class SpatialScene {
       this.taskbar.setVisible(true);
       this.taskbar.resetNavigation();
       this.taskbar.recenter(this.camera.quaternion, this.settings.vrDistance / 6, this.camera.position);
+      if (![...this.windows.values()].some((window) => !window.state.minimized)) this.openOrFocusApp('app-library');
     } else {
       this.scene.add(this.spatialHands.group);
       this.taskbar.setVisible(false);
@@ -633,7 +664,10 @@ export class SpatialScene {
       this.taskbar.hover(-1, -1);
       this.spatialInput.clearHover();
     }
-    this.setPixelRatio(active ? Math.min(this.pixelRatio, 1.05) : this.settings.quality === 'low' ? 0.8 : this.maxPixelRatio);
+    // Two eyes at once double the fill cost, so VR enters at the governor's pixel ratio rather
+    // than the flat-screen one; the governor then tunes it from real frame times.
+    const vrRatio = Math.min(this.pixelRatio, 1.05, this.questFrame?.performance.pixelRatio ?? 1);
+    this.setPixelRatio(active ? vrRatio : this.settings.quality === 'low' ? 0.8 : this.maxPixelRatio);
     this.resize();
     const focused = this.listWindows()[0];
     const focusedName = this.windows.get(focused?.id ?? '')?.definition.name;
@@ -831,7 +865,13 @@ export class SpatialScene {
   }
 
   private activateTaskbarAction(action: TaskbarAction): void {
-    if (action.type === 'section') return;
+    if (action.type === 'section') {
+      if (action.section === 'apps' || action.section === 'main') {
+        this.taskbar.resetNavigation();
+        this.openOrFocusApp('app-library');
+      }
+      return;
+    }
     if (action.type === 'app') {
       this.openOrFocusApp(action.appId);
       return;
@@ -958,6 +998,10 @@ export class SpatialScene {
 
   dispose(): void {
     this.disposed = true;
+    this.quest.reset();
+    this.spatialAudio.setMuted(true);
+    this.vignetteOverlay?.remove();
+    this.vignetteOverlay = null;
     cancelAnimationFrame(this.animationFrame);
     if (this.spatialAnalysisTimer !== null) clearInterval(this.spatialAnalysisTimer);
     this.spatialAnalysisTimer = null;
@@ -1177,9 +1221,11 @@ export class SpatialScene {
         this.taskbar.refreshStatus();
       }
       const motionTarget = this.motion.getTarget();
+      this.stepQuestRuntime(delta, motionTarget ?? this.identityQuaternion);
       this.manualEuler.set(this.pitch, this.yaw, 0, 'YXZ');
       this.manualQuaternion.setFromEuler(this.manualEuler);
       this.viewTarget.copy(motionTarget ?? this.identityQuaternion).multiply(this.manualQuaternion);
+      this.applyComfortTransforms();
       this.camera.quaternion.slerp(this.viewTarget, 1 - Math.exp(-delta * 10));
       const spatialFrame = this.latestSpatialFrame;
       const spatialPoseFresh = Boolean(spatialFrame && spatialFrame.capabilities.activeMode !== 'off' &&
@@ -1190,6 +1236,7 @@ export class SpatialScene {
         this.camera.position.set(0, 0, 0);
       }
       this.camera.updateMatrixWorld();
+      this.updateSpatialAudio(time);
       if (this.vrActive) this.stereo.updateCameras(this.camera.position, this.camera.quaternion);
 
       const distanceScale = this.vrActive ? this.settings.vrDistance / 6 : 1;
@@ -1325,14 +1372,185 @@ export class SpatialScene {
     }).catch(() => undefined);
   }
 
+  /**
+   * Feeds the Quest feature set (guardian, comfort vignette, performance tier) with this frame's
+   * signals. Kept out of `animate` so the frame loop stays readable.
+   */
+  private stepQuestRuntime(delta: number, viewQuaternion: Quaternion): void {
+    const euler = this.manualEuler.setFromQuaternion(viewQuaternion, 'YXZ');
+    const yawDegrees = MathUtils.radToDeg(euler.y);
+    let yawStep = yawDegrees - this.lastQuestYaw;
+    if (yawStep > 180) yawStep -= 360;
+    if (yawStep < -180) yawStep += 360;
+    this.lastQuestYaw = yawDegrees;
+    const rotationDegPerSecond = delta > 0 ? Math.abs(yawStep) / delta : 0;
+    const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+    this.questFrame = this.quest.step({
+      yawDegrees,
+      rotationDegPerSecond,
+      frameTimeMs: delta * 1000,
+      vrActive: this.vrActive,
+      deviceMemoryGb: typeof memory === 'number' ? memory : undefined,
+    });
+    this.applyComfortVignette(this.questFrame.vignette);
+    const now = performance.now();
+    if (this.questFrame.guardianWarning && now - this.lastGuardianWarningAt > 2000) {
+      this.lastGuardianWarningAt = now;
+      this.spatialNotification.show(this.questFrame.guardianWarning);
+    }
+  }
+
+  /**
+   * Spatial audio: the WebAudio listener follows the head, and a soft tick plays from the side a
+   * newly focused window sits on, so panels are audible as well as visible. Off by default.
+   */
+  private updateSpatialAudio(time: number): void {
+    if (!this.settings.spatialAudio) return;
+    const forward = new Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    const key = `${forward.x.toFixed(2)}:${forward.z.toFixed(2)}`;
+    if (key !== this.audioListenerKey) {
+      this.audioListenerKey = key;
+      this.spatialAudio.setListener({
+        x: this.camera.position.x,
+        y: this.camera.position.y,
+        z: this.camera.position.z,
+        forwardX: forward.x,
+        forwardY: forward.y,
+        forwardZ: forward.z,
+      });
+    }
+    if (time - this.lastAudioTick < 400) return;
+    this.lastAudioTick = time;
+    const focused = [...this.windowManager.list()].sort((a, b) => b.z - a.z)[0];
+    if (!focused) return;
+    const pan = Math.max(-1, Math.min(1, focused.position.x / 1.6));
+    if (Math.abs(pan - this.lastAudioPan) > 0.55) {
+      this.lastAudioPan = pan;
+      this.spatialAudio.ping({ x: pan * 2, y: 0, z: -3 }, 880, 0.08);
+    }
+  }
+
+  /** Unlocks WebAudio from a user gesture (iOS requires it). */
+  unlockAudio(): void {
+    if (this.settings.spatialAudio) this.spatialAudio.unlock();
+  }
+
+  /**
+   * Horizon OS multitasking layouts: places the open windows on the named arrangement, the
+   * focused one in the centre slot, and dims the others slightly.
+   */
+  applyLayout(id: LayoutId): void {
+    const windows = [...this.windowManager.list()].filter((window) => !window.minimized && !window.pinned);
+    if (!windows.length) {
+      this.hooks.notify('Open a window before choosing a layout.');
+      return;
+    }
+    const distance = this.settings.vrDistance || 6;
+    const slots = layoutSlots(id, distance);
+    const focused = [...windows].sort((a, b) => b.z - a.z)[0];
+    const others = windows.filter((window) => window.id !== focused.id);
+    const ordered = [focused, ...others];
+    const assigned = assignSlots(slots, 0);
+    let placed = 0;
+    ordered.forEach((window, index) => {
+      const entry = assigned[index % assigned.length];
+      if (!entry) return;
+      const { slot } = entry;
+      const yaw = MathUtils.degToRad(slot.yaw);
+      const pose = {
+        position: {
+          x: this.camera.position.x + slot.x * distance / 6,
+          y: this.camera.position.y + slot.y,
+          z: this.camera.position.z + slot.z * distance / 6,
+        },
+        quaternion: new Quaternion().setFromEuler(new Euler(0, yaw, 0, 'YXZ')),
+        size: { width: window.size.width, height: window.size.height },
+      };
+      if (this.windowManager.setPose(window.id, pose)) placed += 1;
+      const opacity = focusOpacity(index === 0, 0.22);
+      this.windows.get(window.id)?.setFocusDim?.(opacity);
+    });
+    this.hooks.notify(placed ? `Layout "${id}" applied to ${placed} window${placed > 1 ? 's' : ''}.` : 'Windows could not be moved: they are anchored or pinned.');
+  }
+
+  /**
+   * Horizon OS comfort transforms applied to the final view:
+   *  - motion gain scales head rotation (0.3× is a gentle, almost tripod-like view),
+   *  - horizon lock removes the small roll/lean a phone picks up when held by hand.
+   * Both are identity when the options are at their defaults, so nothing changes for most users.
+   */
+  private applyComfortTransforms(): void {
+    const gain = this.settings.motionGain;
+    if (Number.isFinite(gain) && gain !== 1) {
+      const yaw = this.manualEuler.setFromQuaternion(this.viewTarget, 'YXZ').y;
+      const pitched = this.viewTarget;
+      this.manualEuler.set(0, yaw * (gain - 1), 0, 'YXZ');
+      pitched.premultiply(new Quaternion().setFromEuler(this.manualEuler));
+    }
+    if (this.settings.horizonLock) {
+      // Removing the roll component keeps the floor level whatever the head does.
+      const euler = this.manualEuler.setFromQuaternion(this.viewTarget, 'YXZ');
+      euler.z = 0;
+      this.viewTarget.setFromEuler(euler);
+    }
+  }
+
+  /** Comfort vignette: a soft dark ring in the periphery while the head turns fast. */
+  private applyComfortVignette(strength: number): void {
+    const amount = Number.isFinite(strength) ? Math.min(1, Math.max(0, strength)) : 0;
+    if (amount <= 0.001) {
+      if (this.vignetteOverlay) {
+        this.vignetteOverlay.style.opacity = '0';
+        this.vignetteOverlay.style.display = 'none';
+      }
+      return;
+    }
+    if (!this.vignetteOverlay) {
+      const overlay = document.createElement('div');
+      overlay.className = 'comfort-vignette';
+      overlay.setAttribute('aria-hidden', 'true');
+      this.canvas.parentElement?.appendChild(overlay);
+      this.vignetteOverlay = overlay;
+    }
+    this.vignetteOverlay.style.display = 'block';
+    this.vignetteOverlay.style.opacity = amount.toFixed(3);
+  }
+
+  /** The guardian's live state, for the VR HUD and diagnostics. */
+  get guardianState(): QuestFrameResult['guardian'] {
+    return this.questFrame?.guardian ?? null;
+  }
+
+  /** Current performance tier chosen by the governor. */
+  get performanceTier(): string {
+    return this.questFrame?.performance.tier ?? this.quest.currentTier;
+  }
+
+  /** Snap turning: quantises the swipe/hand yaw in VR so the view never glides. */
+  private snapManualYaw(): void {
+    if (!this.vrActive || this.settings.turnMode !== 'snap') return;
+    const step = Number.isFinite(this.settings.snapDegrees) && this.settings.snapDegrees > 0 ? this.settings.snapDegrees : 30;
+    const stepRadians = MathUtils.degToRad(step);
+    this.yaw = Math.round(this.yaw / stepRadians) * stepRadians;
+  }
+
   private updateAdaptiveQuality(delta: number): void {
     if (this.settings.quality !== 'auto') return;
     this.fpsElapsed += delta;
     this.fpsFrames += 1;
     if (this.fpsElapsed < 2.5) return;
     const fps = this.fpsFrames / this.fpsElapsed;
-    if (fps < 36 && this.pixelRatio > 0.7) this.setPixelRatio(this.pixelRatio - 0.1);
-    else if (fps > 55 && this.pixelRatio < this.effectiveMaxPixelRatio()) this.setPixelRatio(this.pixelRatio + 0.05);
+    // The performance governor (Horizon OS-style tiers) decides first: it reacts in about ten
+    // frames instead of the old 2.5 s average, which is what keeps a phone from overheating.
+    const tier = this.questFrame?.performance;
+    if (tier) {
+      const target = Math.min(this.effectiveMaxPixelRatio(), Math.max(0.7, tier.pixelRatio));
+      if (Math.abs(target - this.pixelRatio) >= 0.05) this.setPixelRatio(target);
+    } else if (fps < 36 && this.pixelRatio > 0.7) {
+      this.setPixelRatio(this.pixelRatio - 0.1);
+    } else if (fps > 55 && this.pixelRatio < this.effectiveMaxPixelRatio()) {
+      this.setPixelRatio(this.pixelRatio + 0.05);
+    }
     this.fpsElapsed = 0;
     this.fpsFrames = 0;
   }
@@ -1587,6 +1805,7 @@ export class SpatialScene {
     if (this.handLookDrag) {
       this.yaw = this.handLookDrag.yaw - (x - this.handLookDrag.x) * 0.004;
       this.pitch = MathUtils.clamp(this.handLookDrag.pitch - (y - this.handLookDrag.y) * 0.004, -1.25, 1.25);
+      this.snapManualYaw();
     }
   }
 
@@ -1960,6 +2179,7 @@ export class SpatialScene {
     if (this.lookPointer?.id === event.pointerId) {
       this.yaw = this.lookPointer.yaw - (event.clientX - this.lookPointer.x) * 0.004;
       this.pitch = MathUtils.clamp(this.lookPointer.pitch - (event.clientY - this.lookPointer.y) * 0.004, -1.25, 1.25);
+      this.snapManualYaw();
       return;
     }
     if (this.pointers.size >= 2 && this.drag?.action === 'resize' && this.drag.startPinchDistance) {

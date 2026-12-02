@@ -57,6 +57,8 @@ function canvasContext(): CanvasRenderingContext2D {
     fill: vi.fn(),
     stroke: vi.fn(),
     save: vi.fn(),
+    translate: vi.fn(),
+    scale: vi.fn(),
     restore: vi.fn(),
     clip: vi.fn(),
     fillText: vi.fn(),
@@ -132,6 +134,7 @@ function disabledNavigationUv(direction: 'previous' | 'next'): { u: number; v: n
 }
 
 beforeEach(() => {
+  vi.stubGlobal('Path2D', class {});
   const canvas = { width: 0, height: 0, getContext: () => canvasContext() };
   vi.stubGlobal('document', { createElement: () => canvas });
 });

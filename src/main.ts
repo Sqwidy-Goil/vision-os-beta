@@ -9,11 +9,14 @@ import { MotionController } from './core/motion';
 import { loadSettings, loadWindowRecords, saveSettings, saveWindowRecords, sanitizeSettings } from './core/settings';
 import { registerAppServiceWorker } from './core/serviceWorkerRegistration';
 import { storage } from './core/storage';
+import { viewerProfile } from './spatial/viewerProfiles';
+import { IMMERSIVE_ENVIRONMENTS } from './spatial/environments';
 import { applyInterfacePalette, getInterfacePalette, HAND_COLORS, INTERFACE_PALETTES } from './core/theme';
 import { uiSound, type UiSoundName } from './core/uiSound';
 import type { GamepadCommand, GamepadControl } from './input/gamepad';
 import { UniversalKeyboardManager } from './input/keyboardManager';
 import { SpatialScene } from './spatial/scene';
+import { createInterfaceIcon } from './spatial/interfaceIcons';
 import { ArmTracker } from './tracking/armTracking';
 import { HandTracker } from './tracking/handTracking';
 import type { AppSettings, EnvironmentId, StoredFileMetadata, TextRequestOptions, WindowState } from './types';
@@ -925,6 +928,26 @@ function syncSettingsControls(): void {
   element<HTMLInputElement>('distance-range').value = String(settings.vrDistance);
   element<HTMLInputElement>('fov-range').value = String(settings.fov);
   element<HTMLInputElement>('distortion-range').value = String(settings.distortion);
+  element<HTMLSelectElement>('viewer-profile-select').value = settings.viewerProfile;
+  element<HTMLSelectElement>('guardian-enabled-select').value = String(settings.guardianEnabled);
+  element<HTMLInputElement>('guardian-cone-range').value = String(settings.guardianConeDegrees);
+  element('guardian-cone-output').textContent = `${settings.guardianConeDegrees}°`;
+  element<HTMLSelectElement>('turn-mode-select').value = settings.turnMode;
+  element<HTMLInputElement>('snap-degrees-range').value = String(settings.snapDegrees);
+  element('snap-degrees-output').textContent = `${settings.snapDegrees}°`;
+  element<HTMLSelectElement>('vignette-select').value = settings.vignetteComfort;
+  element<HTMLInputElement>('horizon-lock-toggle').checked = settings.horizonLock;
+  element<HTMLInputElement>('motion-gain-range').value = String(settings.motionGain);
+  element('motion-gain-output').textContent = `${settings.motionGain.toFixed(2)}×`;
+  element<HTMLInputElement>('stereo-comfort-toggle').checked = settings.stereoComfort;
+  element<HTMLInputElement>('spatial-audio-toggle').checked = settings.spatialAudio;
+  element('viewer-profile-note').textContent = viewerProfile(settings.viewerProfile).note;
+  element<HTMLSelectElement>('layout-select').value = settings.preferredLayout;
+  document.querySelectorAll<HTMLButtonElement>('.environment-tile[data-environment]').forEach((button) => {
+    const active = button.dataset.environment === (settings.environment === 'camera' ? 'camera' : settings.environment);
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
   element<HTMLInputElement>('glass-transparency-range').value = String(settings.glassTransparency);
   element<HTMLInputElement>('glass-blur-range').value = String(settings.glassBlur);
   element<HTMLInputElement>('window-scale-range').value = String(settings.defaultWindowScale);
@@ -1299,7 +1322,7 @@ for (const application of APPLICATIONS.filter((candidate) => !candidate.spatialO
   button.title = application.description;
   const icon = document.createElement('span');
   icon.className = 'app-icon';
-  icon.textContent = application.icon;
+  icon.append(createInterfaceIcon(application.id));
   const label = document.createElement('span');
   label.textContent = application.name;
   button.append(icon, label);
@@ -1546,6 +1569,8 @@ element('windows-button').onclick = () => openOrFocusApp('windows');
 element('environment-button').onclick = () => openOrFocusApp('environments');
 element('scan-button').onclick = () => openOrFocusApp('scanner');
 element('vr-button').onclick = () => {
+  // iOS only starts WebAudio from a user gesture, and the VR button is the one that matters.
+  scene.unlockAudio();
   if (!vrEntering) setVrActive(!vrActive);
 };
 element('vr-exit').onclick = () => setVrActive(false);
@@ -1579,6 +1604,36 @@ element('camera-button').onclick = () => {
     void rearCamera.start().catch(() => { manualCameraOwned = false; });
   }
 };
+
+/**
+ * Horizon OS home spaces: switches the immersive environment from the catalogue, whether it is a
+ * built-in panorama or the live camera passthrough.
+ */
+function selectEnvironment(id: string): void {
+  const catalogue = IMMERSIVE_ENVIRONMENTS.find((entry) => entry.id === id);
+  if (!catalogue) return;
+  const target = catalogue.passthrough ? 'camera' : (id as AppSettings['environment']);
+  updateSettings({ environment: target });
+  notify(`${catalogue.name} environment selected.`);
+}
+
+const environmentControl = element('environment-control');
+for (const space of IMMERSIVE_ENVIRONMENTS) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'environment-tile';
+  button.dataset.environment = space.id;
+  button.title = space.note;
+  button.setAttribute('aria-label', `${space.name} environment`);
+  button.style.setProperty('--sky-top', space.sky[0]);
+  button.style.setProperty('--sky-bottom', space.sky[1]);
+  button.style.setProperty('--tile-accent', space.accent);
+  const label = document.createElement('span');
+  label.textContent = space.name;
+  button.append(label);
+  button.onclick = () => selectEnvironment(space.id);
+  environmentControl.append(button);
+}
 
 const paletteControl = element('palette-control');
 for (const palette of INTERFACE_PALETTES) {
@@ -1632,6 +1687,27 @@ const handSmoothing = element<HTMLInputElement>('hand-smoothing-range');
 handSmoothing.oninput = () => updateSettings({ handSmoothing: Number(handSmoothing.value) });
 const cameraRotation = element<HTMLSelectElement>('camera-rotation-select');
 cameraRotation.onchange = () => updateSettings({ cameraRotation: Number(cameraRotation.value) as AppSettings['cameraRotation'] });
+const viewerProfileSelect = element<HTMLSelectElement>('viewer-profile-select');
+viewerProfileSelect.onchange = () => {
+  const profile = viewerProfile(viewerProfileSelect.value);
+  // Picking a viewer profile writes its lens numbers into the manual sliders too, so the
+  // Cardboard VR section always shows what is actually being rendered.
+  updateSettings({ viewerProfile: viewerProfileSelect.value, fov: profile.fov, ipd: profile.ipd, distortion: profile.distortion });
+};
+element<HTMLSelectElement>('guardian-enabled-select').onchange = (event) => updateSettings({ guardianEnabled: (event.currentTarget as HTMLSelectElement).value === 'true' });
+const guardianCone = element<HTMLInputElement>('guardian-cone-range');
+guardianCone.oninput = () => updateSettings({ guardianConeDegrees: Number(guardianCone.value) });
+element<HTMLSelectElement>('turn-mode-select').onchange = (event) => updateSettings({ turnMode: (event.currentTarget as HTMLSelectElement).value as AppSettings['turnMode'] });
+const snapDegrees = element<HTMLInputElement>('snap-degrees-range');
+snapDegrees.oninput = () => updateSettings({ snapDegrees: Number(snapDegrees.value) });
+element<HTMLSelectElement>('vignette-select').onchange = (event) => updateSettings({ vignetteComfort: (event.currentTarget as HTMLSelectElement).value as AppSettings['vignetteComfort'] });
+element<HTMLInputElement>('horizon-lock-toggle').onchange = (event) => updateSettings({ horizonLock: (event.currentTarget as HTMLInputElement).checked });
+const motionGain = element<HTMLInputElement>('motion-gain-range');
+motionGain.oninput = () => updateSettings({ motionGain: Number(motionGain.value) });
+element<HTMLInputElement>('stereo-comfort-toggle').onchange = (event) => updateSettings({ stereoComfort: (event.currentTarget as HTMLInputElement).checked });
+element<HTMLInputElement>('spatial-audio-toggle').onchange = (event) => updateSettings({ spatialAudio: (event.currentTarget as HTMLInputElement).checked });
+element<HTMLSelectElement>('layout-select').onchange = (event) => updateSettings({ preferredLayout: (event.currentTarget as HTMLSelectElement).value as AppSettings['preferredLayout'] });
+element('apply-layout-button').onclick = () => scene.applyLayout(element<HTMLSelectElement>('layout-select').value as Parameters<typeof scene.applyLayout>[0]);
 const dwellTime = element<HTMLInputElement>('dwell-time-range');
 dwellTime.oninput = () => updateSettings({ dwellTime: Number(dwellTime.value) });
 const headLock = element<HTMLSelectElement>('head-lock-select');

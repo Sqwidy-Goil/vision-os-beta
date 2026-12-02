@@ -29,10 +29,11 @@ function canvasContext(): CanvasRenderingContext2D {
 }
 
 describe('interface palettes', () => {
-  it('defines six distinct palettes with safe fallback colors', () => {
-    expect(INTERFACE_PALETTES).toHaveLength(6);
-    expect(new Set(INTERFACE_PALETTES.map((palette) => palette.id)).size).toBe(6);
-    expect(getInterfacePalette('invalid' as InterfacePaletteId).id).toBe('glacier');
+  it('defines the premium palette set with safe fallback colors', () => {
+    expect(INTERFACE_PALETTES).toHaveLength(7);
+    expect(new Set(INTERFACE_PALETTES.map((palette) => palette.id)).size).toBe(7);
+    expect(INTERFACE_PALETTES[0].id).toBe('aurora');
+    expect(getInterfacePalette('invalid' as InterfacePaletteId).id).toBe('aurora');
     expect(interfacePaletteCss('lagoon')).toMatchObject({
       '--cyan': '#78f0d0',
       '--blue': '#75e7ff',

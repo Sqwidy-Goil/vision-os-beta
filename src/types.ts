@@ -8,7 +8,9 @@ export type TaskbarMode = 'follow' | 'world';
 export type KeyboardLayout = 'azerty' | 'qwerty';
 export type EnvironmentId = 'venice' | 'loft' | 'camera' | `custom:${string}`;
 export type QualityMode = 'auto' | 'high' | 'low';
-export type InterfacePaletteId = 'glacier' | 'lagoon' | 'sunset' | 'orchid' | 'citrus' | 'graphite';
+export type InterfacePaletteId = 'aurora' | 'graphite' | 'glacier' | 'lagoon' | 'sunset' | 'orchid' | 'citrus';
+export type ViewerProfileId = 'cardboard-v2' | 'cardboard-v1' | 'quest-like' | 'box-wide' | 'custom' | string;
+export type LayoutIdSetting = 'focus' | 'side-by-side' | 'grid' | 'surround';
 export type HandColorId = 'beige' | 'light' | 'tan' | 'brown' | 'dark' | 'porcelain';
 export type CameraRotation = 0 | 90 | 180 | 270;
 
@@ -99,6 +101,21 @@ export interface AppSettings {
   companionEnabled: boolean;
   uiSoundEnabled: boolean;
   uiSoundVolume: number;
+  viewerProfile: ViewerProfileId;
+  guardianEnabled: boolean;
+  guardianConeDegrees: number;
+  turnMode: 'smooth' | 'snap';
+  snapDegrees: number;
+  vignetteComfort: 'off' | 'subtle' | 'strong';
+  horizonLock: boolean;
+  motionGain: number;
+  stereoComfort: boolean;
+  spatialAudio: boolean;
+  preferredLayout: LayoutIdSetting;
+  focusDimming: number;
+  handCasting: boolean;
+  showComfortHud: boolean;
+  environmentAmbient: boolean;
 }
 
 export interface StoredFile {
@@ -258,4 +275,19 @@ export const DEFAULT_SETTINGS: AppSettings = {
   companionEnabled: false,
   uiSoundEnabled: true,
   uiSoundVolume: 0.35,
+  viewerProfile: 'cardboard-v2',
+  guardianEnabled: true,
+  guardianConeDegrees: 220,
+  turnMode: 'snap',
+  snapDegrees: 30,
+  vignetteComfort: 'subtle',
+  horizonLock: false,
+  motionGain: 1,
+  stereoComfort: false,
+  spatialAudio: true,
+  preferredLayout: 'focus',
+  focusDimming: 0.28,
+  handCasting: false,
+  showComfortHud: true,
+  environmentAmbient: true,
 };

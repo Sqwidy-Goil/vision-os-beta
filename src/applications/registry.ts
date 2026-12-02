@@ -9,8 +9,10 @@ import { createSpotifyApp } from './spotify';
 import { createCompanionApp } from './companion';
 import { createEchoApp, createMemoryApp, createReflexApp } from './games';
 import { createCalculatorApp, createClockApp } from './productivity';
+import { createAppLibrary } from './appLibrary';
 
 export const APPLICATIONS: ApplicationDefinition[] = [
+  { id: 'app-library', name: 'App Library', icon: '▦', color: '#9fc5ff', description: 'Explore and open all your spatial applications.', stereoSafe: true, spatialOnly: true, create: (context) => createAppLibrary(context, () => APPLICATIONS) },
   { id: 'browser', name: 'Internet', icon: '◉', color: '#75e7ff', description: 'Browse compatible sites in a spatial window.', create: createBrowserApp },
   { id: 'youtube', name: 'YouTube', icon: '▶', color: '#ff8f9d', description: 'Search and play YouTube in a spatial window.', create: createYouTubeApp },
   { id: 'photos', name: 'Photos', icon: '✦', color: '#b694ff', description: 'Private local photo library.', create: createPhotosApp },

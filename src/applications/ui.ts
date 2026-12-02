@@ -40,13 +40,14 @@ export function drawButton(
   accent = '#75e7ff',
   enabled = true,
 ): CanvasAction {
-  fillRoundedRect(context, x, y, width, height, 11, !enabled ? 'rgba(255,255,255,0.025)' : active ? `${accent}25` : 'rgba(255,255,255,0.055)');
-  roundedRect(context, x, y, width, height, 11);
-  context.strokeStyle = !enabled ? 'rgba(255,255,255,0.06)' : active ? `${accent}80` : 'rgba(255,255,255,0.12)';
+  const radius = Math.min(16, height / 2);
+  fillRoundedRect(context, x, y, width, height, radius, !enabled ? 'rgba(255,255,255,0.025)' : active ? accent : 'rgba(225,235,255,0.09)');
+  roundedRect(context, x, y, width, height, radius);
+  context.strokeStyle = !enabled ? 'rgba(255,255,255,0.04)' : active ? accent : 'rgba(225,235,255,0.13)';
   context.lineWidth = 1;
   context.stroke();
-  context.fillStyle = !enabled ? 'rgba(220,231,247,0.34)' : active ? accent : '#dce7f7';
-  context.font = '600 12px -apple-system, BlinkMacSystemFont, sans-serif';
+  context.fillStyle = !enabled ? '#7f8999' : active ? '#122035' : '#edf2fb';
+  context.font = `600 ${height >= 42 ? 16 : 13}px -apple-system, BlinkMacSystemFont, sans-serif`;
   context.textAlign = 'center';
   context.textBaseline = 'middle';
   context.fillText(ellipsis(context, label, width - 16), x + width / 2, y + height / 2);
