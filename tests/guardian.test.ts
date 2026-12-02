@@ -67,11 +67,10 @@ describe('Guardian state machine', () => {
     // A slow scan (60°/s) must still fill the budget, so the threshold sits well below it.
     const guardian = new Guardian({ coneDegrees: 340, motionThresholdDegPerSecond: 20, motionBudgetSeconds: 2, warningCooldownSeconds: 30 });
     guardian.start();
-    let yaw = 0;
     let events: string[] = [];
     for (let frame = 0; frame < 60; frame += 1) {
       // A steady left-right scan: 60° per second, always inside the cone.
-      yaw = frame % 2 === 0 ? 0 : 6;
+      const yaw = frame % 2 === 0 ? 0 : 6;
       guardian.update({ yawDegrees: yaw, deltaSeconds: 0.1 });
       events = events.concat(guardian.drainEvents());
     }
