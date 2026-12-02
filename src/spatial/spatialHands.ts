@@ -95,6 +95,7 @@ function restBone(bone: Bone): RestBone {
 
 export class SpatialHands {
   readonly group = new Group();
+  private modelsVisible = true;
   readonly ready: Promise<void>;
   private readonly loader = new GLTFLoader();
   private readonly handRigs: HandRig[] = [];
@@ -130,6 +131,19 @@ export class SpatialHands {
 
   hide(): void {
     this.group.visible = false;
+  }
+
+  /**
+   * Draw or hide the 3D hand models. Hand navigation keeps working either way: the cursor dot
+   * and every gesture come from the landmarks, not from the mesh.
+   */
+  setVisible(visible: boolean): void {
+    this.modelsVisible = visible;
+    if (!visible) this.group.visible = false;
+  }
+
+  get visible(): boolean {
+    return this.modelsVisible;
   }
 
   setColor(id: HandColorId): void {
@@ -210,7 +224,7 @@ export class SpatialHands {
       rig.model.updateMatrixWorld(true);
       visibleRigs += 1;
     }
-    this.group.visible = visibleRigs > 0;
+    this.group.visible = this.modelsVisible && visibleRigs > 0;
     this.lighting.position.copy(cameraPosition);
     this.lighting.quaternion.copy(cameraQuaternion);
   }

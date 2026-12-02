@@ -301,3 +301,16 @@ body.vr-mode .toast, body.vr-mode .modal-backdrop, body.vr-mode .vr-hud, body.vr
 .environment-tile:hover { transform: translateY(-1px); border-color: var(--line-bright); }
 .environment-tile.active { border-color: var(--tile-accent); box-shadow: 0 0 0 1px var(--tile-accent), 0 6px 18px rgba(0, 0, 0, 0.35); }
 .environment-tile.active::after { opacity: 1; }
+
+/* First-run gesture tour. One idea per card, the gesture written as an instruction. */
+.tutorial-title { margin: 4px 0 8px; font-size: 19px; font-weight: 750; letter-spacing: -.01em; }
+.tutorial-body { margin: 0 0 12px; color: var(--text-soft); font-size: 13px; line-height: 1.55; }
+.tutorial-action { margin: 0 0 6px; padding: 10px 14px; border-radius: 12px; border: 1px solid rgba(var(--accent-rgb), .28); background: rgba(var(--accent-rgb), .1); font-size: 13px; font-weight: 650; }
+.tutorial-where { margin: 0 0 14px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); }
+.tutorial-progress { display: flex; gap: 6px; margin-bottom: 16px; }
+.tutorial-progress i { width: 18px; height: 3px; border-radius: 2px; background: var(--line); }
+.tutorial-progress i.active { background: var(--cyan); }
+.tutorial-actions { display: flex; gap: 8px; align-items: center; }
+.tutorial-actions .ghost-button { margin-left: auto; }
+.ghost-button { min-height: 36px; padding: 0 14px; border-radius: 11px; border: 1px solid transparent; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 12px; font-weight: 600; pointer-events: auto; }
+.ghost-button:hover { color: var(--text); border-color: var(--line); }

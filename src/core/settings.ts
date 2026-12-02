@@ -87,6 +87,9 @@ export function sanitizeSettings(value: unknown): AppSettings {
     environmentExposure: finite(settings.environmentExposure, DEFAULT_SETTINGS.environmentExposure, 0.6, 1.6),
     handSmoothing: finite(settings.handSmoothing, DEFAULT_SETTINGS.handSmoothing, 0, 0.75),
     handColor: HAND_COLORS.includes(settings.handColor as HandColorId) ? settings.handColor as HandColorId : DEFAULT_SETTINGS.handColor,
+    showHandModel: settings.showHandModel !== false,
+    handGestures: settings.handGestures !== false,
+    showTutorial: settings.showTutorial !== false,
     cameraRotation: CAMERA_ROTATIONS.includes(settings.cameraRotation as CameraRotation) ? settings.cameraRotation as CameraRotation : DEFAULT_SETTINGS.cameraRotation,
     dwellTime: finite(settings.dwellTime, DEFAULT_SETTINGS.dwellTime, 0.4, 1.6),
     spatialMode: SPATIAL_MODES.includes(settings.spatialMode as SpatialMode) ? settings.spatialMode as SpatialMode : DEFAULT_SETTINGS.spatialMode,
@@ -117,9 +120,24 @@ export function sanitizeSettings(value: unknown): AppSettings {
   };
 }
 
+/**
+ * The very first launch has no saved settings at all. That is the moment the gesture tour is
+ * due; every later launch keeps whatever the user chose (including "Skip").
+ */
+export function isFirstLaunch(): boolean {
+  try {
+    return localStorage.getItem(SETTINGS_KEY) === null;
+  } catch {
+    return false;
+  }
+}
+
 export function loadSettings(): AppSettings {
   try {
-    return sanitizeSettings(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? 'null'));
+    const stored = localStorage.getItem(SETTINGS_KEY);
+    // Nothing saved yet: the tour is on, whatever a partial record from an older version says.
+    if (stored === null) return { ...DEFAULT_SETTINGS, showTutorial: true };
+    return sanitizeSettings(JSON.parse(stored));
   } catch {
     return { ...DEFAULT_SETTINGS };
   }

@@ -1,4 +1,5 @@
 import './styles.css';
+import { tutorialStepsFor } from './core/tutorial';
 import { APPLICATIONS, getApplication } from './applications/registry';
 import { ai, appendBoundedChatMessage, type ChatMessage } from './core/ai';
 import { FrontCamera, RearCamera } from './core/camera';
@@ -6,7 +7,7 @@ import { CameraCoordinator } from './core/cameraCoordinator';
 import { deviceStatusText, inspectDevices, requestBluetoothDevice } from './core/deviceCapabilities';
 import { ensurePanoramaUrl, getPanoramaUrl, initializePanoramaLibrary, releasePanoramaUrls } from './core/environments';
 import { MotionController } from './core/motion';
-import { loadSettings, loadWindowRecords, saveSettings, saveWindowRecords, sanitizeSettings } from './core/settings';
+import { isFirstLaunch, loadSettings, loadWindowRecords, saveSettings, saveWindowRecords, sanitizeSettings } from './core/settings';
 import { registerAppServiceWorker } from './core/serviceWorkerRegistration';
 import { storage } from './core/storage';
 import { viewerProfile } from './spatial/viewerProfiles';
@@ -40,6 +41,7 @@ const modalContent = element('modal-content');
 const modalTitle = element('modal-title');
 const handCursor = element('hand-cursor');
 const handsButton = element<HTMLButtonElement>('hands-button');
+const handModelButton = element<HTMLButtonElement>('hand-model-button');
 let settings = loadSettings();
 document.body.classList.toggle('camera-environment', settings.environment === 'camera');
 uiSound.configure(settings);
@@ -119,6 +121,22 @@ function syncHandControls(active: boolean): void {
     handCursor.classList.add('hidden');
     handCursor.classList.remove('pinching');
   }
+}
+
+function syncHandModelControl(): void {
+  const shown = settings.showHandModel !== false;
+  handModelButton.classList.toggle('active', shown);
+  handModelButton.setAttribute('aria-pressed', String(shown));
+  handModelButton.setAttribute('aria-label', shown ? 'Hide the 3D hand model' : 'Show the 3D hand model');
+  handModelButton.title = shown ? 'Hide the 3D hand model' : 'Show the 3D hand model';
+}
+
+function toggleHandModel(force?: boolean): void {
+  const next = force ?? settings.showHandModel === false;
+  updateSettings({ showHandModel: next });
+  notify(next
+    ? '3D hands shown. Hand navigation keeps working the same way.'
+    : '3D hands hidden. The cursor and every gesture still work.');
 }
 
 function updateHandFrame(frame: HandFrame | null): void {
@@ -976,6 +994,9 @@ function syncSettingsControls(): void {
     button.classList.toggle('active', active);
     button.setAttribute('aria-pressed', String(active));
   });
+  element<HTMLInputElement>('show-hand-model-toggle').checked = settings.showHandModel !== false;
+  element<HTMLInputElement>('hand-gestures-toggle').checked = settings.handGestures !== false;
+  syncHandModelControl();
   element('ipd-output').textContent = `${settings.ipd} mm`;
   element('distance-output').textContent = `${settings.vrDistance.toFixed(1)} m`;
   element('fov-output').textContent = `${settings.fov}°`;
@@ -1163,6 +1184,97 @@ function showInstallGuide(): void {
   uiSound.play('open');
   openModal(close);
   close.onclick = () => closeModal();
+}
+
+let tutorialStep = 0;
+
+/**
+ * The first-run tour. Shown once per device (the choice is stored), then reachable again from
+ * the guide and from Settings. Each step names one gesture and where it works, because a
+ * gesture you cannot find is the same as one that does not exist.
+ */
+function showTutorial(fromStart = true): void {
+  closeModal();
+  if (fromStart) tutorialStep = 0;
+  const steps = tutorialStepsFor({
+    handTracking: handTracker.available,
+    vr: true,
+  });
+  const step = steps[Math.min(tutorialStep, steps.length - 1)];
+  if (!step) return;
+  modalTitle.textContent = `How it works · ${tutorialStep + 1}/${steps.length}`;
+  const content = document.createDocumentFragment();
+
+  const title = document.createElement('h3');
+  title.className = 'tutorial-title';
+  title.textContent = step.title;
+  const body = document.createElement('p');
+  body.className = 'tutorial-body';
+  body.textContent = step.body;
+  const action = document.createElement('p');
+  action.className = 'tutorial-action';
+  action.textContent = step.action;
+  const where = document.createElement('p');
+  where.className = 'tutorial-where';
+  where.textContent = step.where === 'hands'
+    ? 'Hands · front or rear camera'
+    : step.where === 'vr'
+      ? 'Cardboard VR'
+      : 'Anywhere';
+
+  const progress = document.createElement('div');
+  progress.className = 'tutorial-progress';
+  steps.forEach((entry, index) => {
+    const dot = document.createElement('i');
+    if (index === tutorialStep) dot.className = 'active';
+    dot.title = entry.title;
+    progress.append(dot);
+  });
+
+  const actions = document.createElement('div');
+  actions.className = 'tutorial-actions';
+  const back = document.createElement('button');
+  back.type = 'button';
+  back.className = 'secondary-button';
+  back.textContent = 'Back';
+  back.disabled = tutorialStep === 0;
+  back.onclick = () => {
+    tutorialStep = Math.max(0, tutorialStep - 1);
+    showTutorial(false);
+  };
+  const next = document.createElement('button');
+  next.type = 'button';
+  next.className = 'primary-button';
+  const last = tutorialStep >= steps.length - 1;
+  next.textContent = last ? 'Start using it' : 'Next';
+  next.onclick = () => {
+    if (last) {
+      finishTutorial();
+      closeModal();
+      return;
+    }
+    tutorialStep += 1;
+    showTutorial(false);
+  };
+  const skip = document.createElement('button');
+  skip.type = 'button';
+  skip.className = 'ghost-button';
+  skip.textContent = 'Skip';
+  skip.onclick = () => {
+    finishTutorial();
+    closeModal();
+  };
+  actions.append(back, next, skip);
+
+  content.append(title, body, action, where, progress, actions);
+  modalContent.replaceChildren(content);
+  uiSound.play('open');
+  openModal(next);
+}
+
+function finishTutorial(): void {
+  if (settings.showTutorial === false) return;
+  updateSettings({ showTutorial: false });
 }
 
 function showControlsGuide(): void {
@@ -1578,6 +1690,10 @@ element('hands-button').onclick = () => { void toggleHandControls(); };
 element('device-button').onclick = () => { void requestDeviceAccess(); };
 element('device-access-button').onclick = () => { void requestDeviceAccess(); };
 element('guide-button').onclick = showControlsGuide;
+element('tutorial-button').onclick = () => {
+  toggleSettings(false);
+  showTutorial();
+};
 element('surround-button').onclick = () => scene.arrangeWindowsSurround();
 element('anchor-button').onclick = () => scene.toggleFocusedWindowAnchor();
 element('pin-button').onclick = () => scene.toggleFocusedWindowPin();
@@ -1685,6 +1801,14 @@ const environmentExposure = element<HTMLInputElement>('environment-exposure-rang
 environmentExposure.oninput = () => updateSettings({ environmentExposure: Number(environmentExposure.value) });
 const handSmoothing = element<HTMLInputElement>('hand-smoothing-range');
 handSmoothing.oninput = () => updateSettings({ handSmoothing: Number(handSmoothing.value) });
+const showHandModelToggle = element<HTMLInputElement>('show-hand-model-toggle');
+showHandModelToggle.onchange = () => updateSettings({ showHandModel: showHandModelToggle.checked });
+const handGesturesToggle = element<HTMLInputElement>('hand-gestures-toggle');
+handGesturesToggle.onchange = () => {
+  updateSettings({ handGestures: handGesturesToggle.checked });
+  notify(handGesturesToggle.checked ? 'Gesture navigation on.' : 'Gesture navigation off. Pinch and dwell still work.');
+};
+handModelButton.onclick = () => toggleHandModel();
 const cameraRotation = element<HTMLSelectElement>('camera-rotation-select');
 cameraRotation.onchange = () => updateSettings({ cameraRotation: Number(cameraRotation.value) as AppSettings['cameraRotation'] });
 const viewerProfileSelect = element<HTMLSelectElement>('viewer-profile-select');
@@ -1811,6 +1935,7 @@ globalThis.addEventListener('keydown', (event) => {
   if (typing || target instanceof HTMLElement && target.closest('button, a[href], [role="button"], [contenteditable="true"]') || modalBackdrop.classList.contains('open') || event.repeat) return;
   const key = event.key.toLowerCase();
   if (key === 'l') toggleLauncher();
+  else if (key === 'h' && event.shiftKey) toggleHandModel();
   else if (key === 'h') void toggleHandControls();
   else if (key === 'g') {
     if (vrActive) scene.showSpatialGuide();
@@ -1847,6 +1972,20 @@ requestAnimationFrame(() => {
     boot.setAttribute('aria-hidden', 'true');
     boot.style.pointerEvents = 'none';
     window.setTimeout(() => { boot.style.display = 'none'; }, 560);
-    toggleLauncher(true);
+    // On a first visit the tour leads: the launcher stays shut until it is done or skipped,
+    // because two panels opening at once is exactly the clutter the tour is meant to explain.
+    if (isFirstLaunch() && settings.showTutorial !== false) {
+      toggleLauncher(false);
+    } else {
+      toggleLauncher(true);
+    }
+    // First visit: explain the gestures before dropping anyone into an empty room. The flag
+    // lives in the saved settings, so it is genuinely once per device and can be replayed.
+    if (settings.showTutorial !== false) {
+      window.setTimeout(() => {
+        if (!modalBackdrop.classList.contains('open') && !vrActive) showTutorial();
+        else if (isFirstLaunch()) window.setTimeout(() => showTutorial(), 600);
+      }, 900);
+    }
   });
 });

@@ -47,6 +47,7 @@ import type { MotionSample, SpatialCapabilities, SpatialFrame } from './intellig
 import { WindowManager } from './windowManager';
 import type { ArmTracker } from '../tracking/armTracking';
 import { HandInteractionController } from '../tracking/handInteraction';
+import { HandGestureRecognizer, type GestureCommand } from '../tracking/handGestures';
 import { mapCameraLandmarkToViewport } from '../tracking/handMapping';
 import { SpatialInput } from './spatialInput';
 import { SpatialHands } from './spatialHands';
@@ -274,6 +275,12 @@ export class SpatialScene {
   private suppressHandActivation = false;
   private readonly smoothedHands = new Map<number, { landmarks: HandVisualPoint[]; lastUpdate: number }>();
   private readonly handInteractions = new Map<number, HandInteractionController>();
+  /** Turns bare-hand motion into flicks, fist scrolls, two-hand zoom and pan. */
+  private readonly handGestures = new HandGestureRecognizer();
+  /** True while the palm-stop gesture has paused hand navigation. */
+  private handNavigationPaused = false;
+  /** Extra scale applied to windows by the two-hand zoom gesture. */
+  private gestureScale = 1;
   private primaryHandId: number | null = null;
   private lastHandSequence = -1;
   private lastHandObservationAt = 0;
@@ -606,6 +613,7 @@ export class SpatialScene {
     this.renderer.toneMappingExposure = settings.environmentExposure;
     this.handInteractions.forEach((interaction) => interaction.configure({ dwellTime: settings.dwellTime, movementThreshold: 20 }));
     this.spatialHands.setColor(settings.handColor);
+    this.spatialHands.setVisible(settings.showHandModel !== false);
     this.taskbar.setGlassTransparency();
     this.taskbar.setInterfacePalette();
     if (taskbarPlacementChanged) {
@@ -1779,6 +1787,32 @@ export class SpatialScene {
     const cursor = !this.vrActive && x >= 0 && x <= width && y >= 0 && y <= height;
     this.emitHandFrame({ x, y, pinching: frame.pinching, progress: frame.progress, cursor, hands, arms });
     if (this.vrActive) this.updateVrHandHover(x, y);
+
+    // Gestures are read before the pinch so a flick never doubles as a tap. While the palm has
+    // paused navigation only the palm itself is watched, which is how you start again.
+    const gestures = this.settings.handGestures
+      ? this.handGestures.update(
+        visualHands.map((hand) => ({
+          id: hand.id,
+          handedness: hand.handedness,
+          landmarks: hand.landmarks,
+          pinching: hand.pinching,
+          pinchDistance: hand.pinchDistance ?? 1,
+          delta: hand.delta,
+        })),
+        { width, height },
+      )
+      : null;
+    if (gestures) {
+      for (const command of gestures.commands) {
+        if (this.runGesture(command) && command.type === 'palm-stop') return;
+      }
+      if (this.handNavigationPaused) {
+        this.handInteractions.forEach((candidate) => candidate.reset());
+        return;
+      }
+    }
+
     if (frame.activate && !this.gamepadEngaged) {
       this.activateHandAt(x, y);
       if (this.drag?.pointerId === -2 && this.drag.action === 'resize' && primary.pinchDistance !== null && primary.pinchDistance > 0) {
@@ -1787,6 +1821,97 @@ export class SpatialScene {
       }
     } else if (frame.pinching && !this.gamepadEngaged) this.updateHandManipulation(x, y, primary.pinchDistance);
     else if (!this.gamepadEngaged) this.finishHandDrag();
+  }
+
+  /**
+   * Carry out one gesture. Returns true when the gesture took effect, so the caller can tell
+   * a real pause from a stray open palm.
+   */
+  private runGesture(command: GestureCommand): boolean {
+    if (command.type === 'palm-stop') {
+      if (this.handNavigationPaused) return false;
+      this.handNavigationPaused = true;
+      this.finishHandDrag(false);
+      this.handInteractions.forEach((interaction) => interaction.reset());
+      uiSound.play('toggle');
+      this.hooks.notify('Hand navigation paused. Show your palm again to resume.');
+      return true;
+    }
+    if (this.handNavigationPaused) {
+      // Any deliberate gesture is also a way back in.
+      this.handNavigationPaused = false;
+      this.hooks.notify('Hand navigation resumed.');
+    }
+    const visible = [...this.windowManager.list()].filter((window) => !window.minimized);
+    if (command.type === 'swipe') {
+      if (visible.length < 2) {
+        this.hooks.notify('Open a second window to swipe between windows.');
+        return false;
+      }
+      const order = [...visible].sort((a, b) => a.position.x - b.position.x);
+      const activeId = order[order.length - 1]?.id;
+      const currentIndex = order.findIndex((window) => window.id === activeId);
+      const step = command.direction === 'right' ? -1 : 1;
+      const next = order[(currentIndex + step + order.length) % order.length] ?? order[0];
+      this.focusWindow(next.id);
+      uiSound.play('toggle');
+      this.hooks.notify(`${this.windows.get(next.id)?.definition.name ?? 'Window'} focused.`);
+      return true;
+    }
+    if (command.type === 'swipe-up') {
+      this.hooks.notify('Flick up again with your palm open to open the launcher.');
+      uiSound.play('open');
+      return true;
+    }
+    if (command.type === 'swipe-down') {
+      const top = this.windowManager.list().find((window) => !window.minimized);
+      if (!top) return false;
+      const name = this.windows.get(top.id)?.definition.name ?? 'Window';
+      this.minimizeWindow(top.id);
+      uiSound.play('close');
+      this.hooks.notify(`${name} minimized.`);
+      return true;
+    }
+    if (command.type === 'scroll') {
+      const picked = this.pickWindow();
+      if (!picked) return false;
+      picked.window.scrollContent(command.amount);
+      return true;
+    }
+    if (command.type === 'zoom') {
+      this.gestureScale = MathUtils.clamp(this.gestureScale * command.scale, 0.5, 2.2);
+      const ratio = command.scale;
+      for (const window of this.windowManager.list()) {
+        if (window.pinned || window.minimized) continue;
+        this.windowManager.setPose(window.id, {
+          position: window.position,
+          quaternion: new Quaternion().setFromEuler(new Euler(window.rotation.x, window.rotation.y, 0, 'YXZ')),
+          size: {
+            width: MathUtils.clamp(window.size.width * ratio, 0.5, 3.2),
+            height: MathUtils.clamp(window.size.height * ratio, 0.35, 2.4),
+          },
+        });
+      }
+      this.hooks.notify(`Windows scaled to ${Math.round(this.gestureScale * 100)}%.`);
+      return true;
+    }
+    if (command.type === 'pan') {
+      const right = new Vector3(1, 0, 0).applyQuaternion(this.headQuaternion);
+      for (const window of this.windowManager.list()) {
+        if (window.pinned || window.minimized) continue;
+        this.windowManager.setPose(window.id, {
+          position: {
+            x: window.position.x + right.x * command.delta * 0.35,
+            y: window.position.y + right.y * command.delta * 0.35,
+            z: window.position.z + right.z * command.delta * 0.35,
+          },
+          quaternion: new Quaternion().setFromEuler(new Euler(window.rotation.x, window.rotation.y, 0, 'YXZ')),
+          size: window.size,
+        });
+      }
+      return true;
+    }
+    return false;
   }
 
   private updateEnvironmentDrag(x: number, y: number): void {

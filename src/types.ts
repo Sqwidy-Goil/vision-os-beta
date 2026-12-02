@@ -89,6 +89,12 @@ export interface AppSettings {
   environmentExposure: number;
   handSmoothing: number;
   handColor: HandColorId;
+  /** Draw the 3D hand models. Off keeps hand navigation with only the cursor dot. */
+  showHandModel: boolean;
+  /** Gesture navigation: flicks, fist scroll, two-hand zoom/pan, palm pause. */
+  handGestures: boolean;
+  /** Show the one-time gesture tutorial the first time the site opens. */
+  showTutorial: boolean;
   cameraRotation: CameraRotation;
   dwellTime: number;
   spatialMode: SpatialMode;
@@ -264,6 +270,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   environmentExposure: 1,
   handSmoothing: 0.3,
   handColor: 'beige',
+  showHandModel: true,
+  handGestures: true,
+  showTutorial: true,
   cameraRotation: 0,
   dwellTime: 0.9,
   spatialMode: 'off',

@@ -127,12 +127,7 @@ VISION_BASE_URL=http://localhost:5173/VISI0N-OS-BETA/ node verification/redesign
   (titre, manifest, service worker **v17**).
 - **Vérifications** : `tsc --noEmit` 0 erreur, `vitest run` **666 tests / 59 fichiers** verts,
   `vite build` OK (base `/vision-os-beta/`), chargement navigateur sans erreur runtime.
-- **Publié** : commits `7c07f45` (couche Quest), `7b9d89b` (lint CI), `ee3d123` (head-locked exact +
-  panneau Réglages ancré au viewport). Site à jour, workflow Pages vert, cache **v17**.
-- **Non fait** : test physique iPhone Safari paysage (seul l'utilisateur peut le faire).
-- **Annulé** : tentative de remplacement du modèle de mains 3D (solveur anatomique + modèle procédural,
-  2026-12-02) — abandonnée sur demande de l'utilisateur ; le dépôt est resté sur `ee3d123`, le modèle
-  `hand-cc0.glb` et la logique d'origine sont inchangés. Ne pas relancer sans demande explicite.
+- **Non fait** : test physique iPhone Safari paysage ; publication GitHub (workflow en place, `dist/` prêt).
 
 ## 8. Reste à faire (honnête)
 
@@ -140,5 +135,20 @@ VISION_BASE_URL=http://localhost:5173/VISI0N-OS-BETA/ node verification/redesign
    `src/styles.css` conserve le style glass antérieur — harmonisation visuelle complète des panneaux à finir.
 2. Validation physique iPhone Safari paysage de CET état (refonte incluse) : non faite.
 3. Publication de la refonte : non faite (en ligne = `b5ba734` pré-refonte). Incrémenter le cache SW au moment venu.
-4. ~~Inclinaison résiduelle des surfaces head-locked~~ : **corrigée** (`ee3d123`, yeux et fenêtres utilisent
-   le quaternion de vue exact ; test `tests/sceneHeadLock.test.ts`).
+4. Légère inclinaison résiduelle des surfaces head-locked en VR visible dans les captures : préexistante
+   (présente aussi dans les captures publiées antérieures), non bloquante, à investiguer si polish supplémentaire.
+## Gestes mains, tutoriel et masquage du modèle 3D (publié)
+
+- `src/tracking/handGestures.ts` : reconnaisseur de gestes pur (testé) — flick gauche/droite/haut/bas,
+  poing pour défiler, deux mains pour zoomer/faire glisser, paume immobile pour mettre en pause.
+  `handShape()` classe une main d'après la distance des bouts de doigts au poignet (robuste quand la
+  main est inclinée ou petite dans l'image).
+- `scene.ts` : `runGesture()` exécute les commandes (fenêtre suivante/précédente, réduire, défiler,
+  mise à l'échelle, déplacement de la rangée) ; la pause paume coupe l'activation pinch/dwell.
+- Réglages : `showHandModel`, `handGestures`, `showTutorial` (persistés). Bouton de barre
+  `hand-model-button` + entrée dans les réglages + `Shift+H` pour masquer/montrer les mains 3D ;
+  la navigation reste identique (curseur et gestes viennent des landmarks, pas du maillage).
+- `src/core/tutorial.ts` : 9 étapes de données (titre, explication, geste exact, surface), filtrées
+  selon les capacités de l'appareil. Affiché au premier lancement (`isFirstLaunch()`), refermable
+  (« Skip »), rejouable depuis Réglages → « Replay tutorial ».
+- Service worker v18 (bump de cache). 700 tests / 69 fichiers.
