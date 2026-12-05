@@ -1067,9 +1067,11 @@ const MUSIC_CREDITS = [
 
 export function createMusicApp(context: ApplicationContext): ApplicationInstance {
   const audio = new Audio();
-  audio.preload = 'metadata';
+  // No src until the user presses play: iOS starts downloading a preloaded file the moment it is
+  // set, which cost several megabytes on every launch of the music app. `load()` is called by the
+  // play path below, so pressing play is what fetches the track.
+  audio.preload = 'none';
   audio.volume = 0.8;
-  audio.src = BUNDLED_MUSIC[0].url;
   const actions: CanvasAction[] = [];
   let playlist = [...BUNDLED_MUSIC];
   let trackIndex = 0;
@@ -1094,6 +1096,8 @@ export function createMusicApp(context: ApplicationContext): ApplicationInstance
   };
 
   const play = (): void => {
+    // Nothing is preloaded any more: the first press of Play is what fetches the track.
+    if (!audio.src) loadTrack(trackIndex, true);
     if (!audio.src || !sourceReady || destroyed || !audio.paused || playPending) return;
     userPaused = false;
     playPending = true;
@@ -1119,7 +1123,7 @@ export function createMusicApp(context: ApplicationContext): ApplicationInstance
     });
   };
 
-  const loadTrack = (index: number, autoplay: boolean): void => {
+  function loadTrack(index: number, autoplay: boolean): void {
     if (!playlist.length || destroyed) return;
     const wasPlaying = !audio.paused;
     const version = ++selectionVersion;
@@ -1158,7 +1162,7 @@ export function createMusicApp(context: ApplicationContext): ApplicationInstance
         requestRender();
       }
     })();
-  };
+  }
 
   const onEnded = (): void => loadTrack(trackIndex + 1, true);
   const onPlay = (): void => requestRender();

@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 const workerSource = readFileSync(new URL('../public/service-worker.js', import.meta.url), 'utf8');
 const htmlSource = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+/** Cache name the worker actually uses, read from its source: bumping it never needs an edit here. */
+const currentCacheName = workerSource.match(/CACHE_NAME = `\$\{CACHE_PREFIX\}(v\d+)`/)?.[1] || 'v1';
 
 function basicResponse(body: string, cacheControl: string): Response {
   const response = new Response(body, { status: 200, headers: { 'cache-control': cacheControl } });
@@ -30,7 +32,9 @@ function loadWorker() {
         cachePuts.push({ cache: name, request: key, response });
       }),
     })),
-    keys: vi.fn(async () => ['vision-os-beta-v11', 'vision-os-beta-v12', 'vision-os-beta-v13', 'vision-os-beta-v14', 'vision-os-beta-v15', 'vision-os-beta-v17', 'vision-os-beta-v18', 'another-app-cache']),
+    // The current cache is derived from the worker source, so bumping CACHE_NAME for a release
+    // never needs an edit here; the older entries stay to prove they get evicted.
+    keys: vi.fn(async () => ['vision-os-beta-v11', 'vision-os-beta-v12', 'vision-os-beta-v13', 'vision-os-beta-v14', 'vision-os-beta-v15', 'vision-os-beta-v17', 'vision-os-beta-v18', 'vision-os-beta-' + currentCacheName, 'another-app-cache']),
     delete: vi.fn(async (name: string) => {
       cacheDeletes.push(name);
       return true;
@@ -98,7 +102,7 @@ describe('service-worker privacy boundaries', () => {
     expect(second.response?.status).toBe(200);
     expect(worker.fetchMock).toHaveBeenCalledOnce();
     expect(worker.cachePuts).toHaveLength(1);
-    expect(worker.cachePuts[0].cache).toBe('vision-os-beta-v18');
+    expect(worker.cachePuts[0].cache).toBe('vision-os-beta-' + currentCacheName);
   });
 
   it.each(['no-store', 'private'])('does not cache responses marked %s', async (cacheControl) => {
@@ -117,7 +121,8 @@ describe('service-worker privacy boundaries', () => {
 
     await dispatchActivate(worker);
 
-    expect(worker.cacheDeletes).toEqual(['vision-os-beta-v11', 'vision-os-beta-v12', 'vision-os-beta-v13', 'vision-os-beta-v14', 'vision-os-beta-v15', 'vision-os-beta-v17']);
+    // Every VISI0N OS cache except the current one goes; other apps' caches are left alone.
+    expect(worker.cacheDeletes).toEqual(['vision-os-beta-v11', 'vision-os-beta-v12', 'vision-os-beta-v13', 'vision-os-beta-v14', 'vision-os-beta-v15', 'vision-os-beta-v17', 'vision-os-beta-v18'].filter((name) => name !== 'vision-os-beta-' + currentCacheName));
     expect(worker.self.clients.claim).toHaveBeenCalledOnce();
   });
 });

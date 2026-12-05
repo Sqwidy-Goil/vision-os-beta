@@ -25,8 +25,26 @@ git push origin gh-pages --force
 ```
 Puis **Settings → Pages → source : branche `gh-pages`, dossier `/`**.
 
-> Le service worker est en cache **v17** : à chaque publication, ce numéro doit augmenter
+> Le service worker est en cache **v19** : à chaque publication, ce numéro doit augmenter
 > (`public/service-worker.js`) sinon les iPhones gardent l'ancienne version.
+>
+> Depuis v19, le shell hors ligne s'installe **fichier par fichier** : un morceau manquant
+> (musique, image de panorama) ne fait plus échouer l'installation entière, ce qui laissait
+> auparavant l'iPhone sans aucune version hors ligne.
+>
+> Le build écrit aussi `dist/version.json` et une balise `<meta name="vision-build">`. L'app
+> compare les deux au retour au premier plan et affiche un bouton **« Reload to update »** :
+> une installation sur l'écran d'accueil ne reste plus bloquée sur un ancien build sans que
+> vous puissiez le voir. Le rechargement n'est jamais imposé, pour ne pas interrompre ce qui
+> est ouvert.
+
+## 2 bis. Vérifier qu'un déploiement est bien arrivé sur l'iPhone
+1. Ouvrir `https://sqwidy-goil.github.io/vision-os-beta/version.json` sur l'ordinateur :
+   le champ `version` doit correspondre à l'heure du déploiement.
+2. Sur l'iPhone, relancer l'app depuis l'icône : si le bouton **Reload to update** apparaît,
+   toucher dessus. Sinon, l'app est déjà à jour.
+3. En cas de doute, fermer complètement l'app (double-clic sur l'icône d'accueil, glisser vers
+   le haut) puis la relancer : le service worker prend la main immédiatement.
 
 ## 3. Signet sur iPhone 16e (Safari)
 1. Ouvrir `https://sqwidy-goil.github.io/vision-os-beta/` dans **Safari** (pas Chrome).

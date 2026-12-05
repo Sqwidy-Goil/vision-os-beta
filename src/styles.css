@@ -195,6 +195,11 @@ body.camera-environment .vignette { display: none; }
 
 .toast { position: absolute; z-index: 50; left: 50%; bottom: calc(92px + var(--safe-bottom)); transform: translate(-50%, 16px); max-width: min(520px, calc(100vw - 36px)); padding: 12px 18px; border-radius: 14px; color: #e8f2ff; font-size: 12px; line-height: 1.45; opacity: 0; pointer-events: none; transition: 200ms ease; text-align: center; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+/* Offered, never forced: a silent reload would drop whatever is open on the device. */
+.update-button { position: absolute; z-index: 51; left: 50%; bottom: calc(150px + var(--safe-bottom)); transform: translateX(-50%); padding: 10px 20px; border-radius: 999px; border: 1px solid rgba(140, 200, 255, 0.5); background: rgba(20, 32, 48, 0.92); color: #dff0ff; font-size: 12px; font-weight: 600; letter-spacing: 0.02em; cursor: pointer; }
+.update-button[hidden] { display: none; }
+.update-button:active { transform: translateX(-50%) scale(0.97); }
+body.vr-mode .update-button { display: none !important; }
 
 .orientation-warning { position: absolute; z-index: 60; inset: 0; display: none; place-content: center; text-align: center; padding: 32px; background: rgba(4, 10, 19, 0.8); backdrop-filter: blur(30px); }
 .orientation-warning h2 { font-size: 26px; margin: 18px 0 8px; }

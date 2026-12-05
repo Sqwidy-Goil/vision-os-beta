@@ -127,7 +127,12 @@ VISION_BASE_URL=http://localhost:5173/VISI0N-OS-BETA/ node verification/redesign
   (titre, manifest, service worker **v17**).
 - **Vérifications** : `tsc --noEmit` 0 erreur, `vitest run` **666 tests / 59 fichiers** verts,
   `vite build` OK (base `/vision-os-beta/`), chargement navigateur sans erreur runtime.
-- **Non fait** : test physique iPhone Safari paysage ; publication GitHub (workflow en place, `dist/` prêt).
+- **Publié** : commits `7c07f45` (couche Quest), `7b9d89b` (lint CI), `ee3d123` (head-locked exact +
+  panneau Réglages ancré au viewport). Site à jour, workflow Pages vert, cache **v17**.
+- **Non fait** : test physique iPhone Safari paysage (seul l'utilisateur peut le faire).
+- **Annulé** : tentative de remplacement du modèle de mains 3D (solveur anatomique + modèle procédural,
+  2026-12-02) — abandonnée sur demande de l'utilisateur ; le dépôt est resté sur `ee3d123`, le modèle
+  `hand-cc0.glb` et la logique d'origine sont inchangés. Ne pas relancer sans demande explicite.
 
 ## 8. Reste à faire (honnête)
 
@@ -135,32 +140,32 @@ VISION_BASE_URL=http://localhost:5173/VISI0N-OS-BETA/ node verification/redesign
    `src/styles.css` conserve le style glass antérieur — harmonisation visuelle complète des panneaux à finir.
 2. Validation physique iPhone Safari paysage de CET état (refonte incluse) : non faite.
 3. Publication de la refonte : non faite (en ligne = `b5ba734` pré-refonte). Incrémenter le cache SW au moment venu.
-4. Légère inclinaison résiduelle des surfaces head-locked en VR visible dans les captures : préexistante
-   (présente aussi dans les captures publiées antérieures), non bloquante, à investiguer si polish supplémentaire.
-## Gestes mains, tutoriel et masquage du modèle 3D (publié)
+4. ~~Inclinaison résiduelle des surfaces head-locked~~ : **corrigée** (`ee3d123`, yeux et fenêtres utilisent
+   le quaternion de vue exact ; test `tests/sceneHeadLock.test.ts`).
+## Mise à jour « fiabilité de déploiement » (session actuelle)
 
-- `src/tracking/handGestures.ts` : reconnaisseur de gestes pur (testé) — flick gauche/droite/haut/bas,
-  poing pour défiler, deux mains pour zoomer/faire glisser, paume immobile pour mettre en pause.
-  `handShape()` classe une main d'après la distance des bouts de doigts au poignet (robuste quand la
-  main est inclinée ou petite dans l'image).
-- `scene.ts` : `runGesture()` exécute les commandes (fenêtre suivante/précédente, réduire, défiler,
-  mise à l'échelle, déplacement de la rangée) ; la pause paume coupe l'activation pinch/dwell.
-- Réglages : `showHandModel`, `handGestures`, `showTutorial` (persistés). Bouton de barre
-  `hand-model-button` + entrée dans les réglages + `Shift+H` pour masquer/montrer les mains 3D ;
-  la navigation reste identique (curseur et gestes viennent des landmarks, pas du maillage).
-- `src/core/tutorial.ts` : 9 étapes de données (titre, explication, geste exact, surface), filtrées
-  selon les capacités de l'appareil. Affiché au premier lancement (`isFirstLaunch()`), refermable
-  (« Skip »), rejouable depuis Réglages → « Replay tutorial ».
-- Service worker v18 (bump de cache). 700 tests / 69 fichiers.
+Objectif : supprimer les causes de « l'iPhone garde une vieille version / rien ne se passe »,
+sans toucher aux invariants (§6).
 
-## Barre du haut recadrée (publié)
-
-- La barre ne garde que **⋯ More tools · Settings · Enter VR** ; les six outils (motion, caméra
-  arrière, mains, modèle 3D, manettes, guide) vivent dans un popover `#topbar-more` (position fixed,
-  ancré au viewport, 44 px de haut par entrée, `placeTopbarMore()` le recale à chaque resize).
-- `.topbar` est plafonnée à `calc(100vw - 32px - safe-left - safe-right)`, la marque n'a plus de
-  `min-width: 160px`, les pastilles de statut s'effacent par paliers (1180 / 980 / 860 / 760 px)
-  et sous 470 px les boutons passent à 32 px : mesuré à 356 px de large, `scrollWidth == clientWidth`.
-- Le boot overlay est retiré par un timer (`finishBootOnce`, 2,6 s) en plus du double rAF : si la
-  boucle de rendu est occupée, l'écran « Preparing » ne bloque plus les taps.
-- `tests/topbarLayout.test.ts` (9 tests) + 1 test de plus dans `bootOverlay.test.ts` : 710 tests.
+- **Workflow Pages corrigé** : `deploy.yml` fait `build` **puis** `deploy`
+  (`actions/deploy-pages@v4`). Le job `build` seul n'installait l'artefact sans jamais le publier.
+- **Service worker v19** : le shell s'installe avec un `cache.add()` par fichier et non plus
+  `cache.addAll()` (atomique : un seul 404 annulait toute l'installation, laissant l'appareil
+  sans cache hors ligne). La musique passe en `LAZY_ASSETS` (mise en cache opportuniste).
+- **Version de build vérifiable** : `vite.config.ts` écrit `dist/version.json` et injecte
+  `<meta name="vision-build">` ; `src/core/serviceWorkerRegistration.ts` expose
+  `runningBuildVersion()` / `findNewerBuild()`, `src/core/updateNotice.ts` l'état du bouton.
+  `main.ts` vérifie au focus, au retour au premier plan et 4 s après le chargement, puis affiche
+  `#update-button` (« Reload to update »). Jamais de rechargement automatique.
+- **Source maps hors production** : `VITE_SOURCEMAP=1` pour les récupérer ; les `.map`
+  (5 Mo) ne sont plus publiés sur Pages.
+- **Musique à la demande** : le lecteur ne définit plus `audio.src` au lancement
+  (`preload = 'none'`), le premier appui sur Play charge le morceau.
+- **Tests** : `tests/buildVersion.test.ts` (7), `tests/updateNotice.test.ts` (4),
+  `tests/serviceWorkerInstall.test.ts` (5), `tests/offlineShell.test.ts` (4) ;
+  `tests/deliveryPolicy.test.ts` et `tests/music.test.ts` mis à jour (la version de cache est
+  lue depuis la source du worker, plus de numéro codé en dur).
+- **Vérifications locales** : `tsc --noEmit` 0 erreur, `eslint .` 0 erreur,
+  `vitest run` **730 tests / 74 fichiers** verts, `vite build` OK.
+- **Non vérifié** : iPhone Safari physique (toujours vrai), et le premier passage du nouveau
+  workflow Pages (il ne peut être vérifié qu'après un push).

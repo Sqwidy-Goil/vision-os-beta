@@ -8,7 +8,8 @@ import { deviceStatusText, inspectDevices, requestBluetoothDevice } from './core
 import { ensurePanoramaUrl, getPanoramaUrl, initializePanoramaLibrary, releasePanoramaUrls } from './core/environments';
 import { MotionController } from './core/motion';
 import { isFirstLaunch, loadSettings, loadWindowRecords, saveSettings, saveWindowRecords, sanitizeSettings } from './core/settings';
-import { registerAppServiceWorker } from './core/serviceWorkerRegistration';
+import { findNewerBuild, registerAppServiceWorker } from './core/serviceWorkerRegistration';
+import { createUpdateNotice } from './core/updateNotice';
 import { storage } from './core/storage';
 import { viewerProfile } from './spatial/viewerProfiles';
 import { IMMERSIVE_ENVIRONMENTS } from './spatial/environments';
@@ -36,6 +37,13 @@ const utilityPanel = element('utility-panel');
 const utilityContent = element('utility-content');
 const emptyState = element('window-empty');
 const toastElement = element('toast');
+const updateButton = element<HTMLButtonElement>('update-button');
+// The worker already precached the new shell, so a reload is the whole update — offered, never forced.
+const updateNotice = createUpdateNotice(
+  updateButton,
+  () => findNewerBuild(import.meta.env.BASE_URL, location.href),
+  () => notify('A newer build is available.'),
+);
 const modalBackdrop = element('modal-backdrop');
 const modalContent = element('modal-content');
 const modalTitle = element('modal-title');
@@ -2016,6 +2024,12 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
       notify(`Offline setup failed: ${error instanceof Error ? error.message : 'service worker unavailable'}`);
     });
   });
+  // A home-screen install can keep an old bundle alive for days. Look for a newer one when the
+  // app comes back to the foreground (cheap: one small JSON file) and offer a reload, never a
+  // silent reload that would drop the user mid-gesture.
+  globalThis.addEventListener('focus', () => { void updateNotice.check(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void updateNotice.check(); });
+  window.setTimeout(() => { void updateNotice.check(); }, 4000);
 }
 
 /** What happens once the app is up: retire the boot overlay, open the launcher or the tour. */

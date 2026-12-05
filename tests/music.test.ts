@@ -106,7 +106,8 @@ describe('bundled chill music', () => {
     const app = createMusicApp(harness.context);
     instances.push(app);
     const audio = FakeAudio.instances[0];
-    expect(audio.src).toMatch(/\/music\/Morning\.mp3$/);
+    // Nothing is downloaded at launch any more: the track is fetched by the first Play.
+    expect(audio.src).toBe('');
 
     app.activate?.();
     app.activate?.();
