@@ -369,7 +369,7 @@ afterEach(() => {
 });
 
 describe('UniversalKeyboardManager sessions', () => {
-  it('keeps its world placement across close, reopen and head movement until explicitly repositioned', async () => {
+  it('opens in the lap position and keeps it while the user looks around', async () => {
     const { manager } = setupManager();
     const firstResult = manager.open({ title: 'First', value: '', submitLabel: 'Save' });
     manager.update(new Vector3(), new Quaternion(), 0.016, true, 70, 1, 0.08);
@@ -379,7 +379,7 @@ describe('UniversalKeyboardManager sessions', () => {
     manager.close(false);
     await expect(firstResult).resolves.toBeNull();
 
-    const secondResult = manager.open({ title: 'Second', value: '', submitLabel: 'Save' });
+    // Looking around with the keyboard open must not drag it along: it stays put in the room.
     const movedPosition = new Vector3(3, 2, 1);
     const movedQuaternion = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math.PI / 2);
     manager.update(movedPosition, movedQuaternion, 0.016, true, 70, 1, 0.08);
@@ -387,9 +387,16 @@ describe('UniversalKeyboardManager sessions', () => {
     expect(manager.keyboard.group.quaternion.angleTo(firstQuaternion)).toBeLessThan(0.000001);
     expect(manager.keyboard.group.scale.distanceTo(firstScale)).toBeLessThan(0.000001);
 
-    manager.keyboard.reposition();
+    // Reopening brings it back to the comfortable position in front of the viewer.
+    const secondResult = manager.open({ title: 'Second', value: '', submitLabel: 'Save' });
     manager.update(movedPosition, movedQuaternion, 0.016, true, 70, 1, 0.08);
     expect(manager.keyboard.group.position.distanceTo(firstPosition)).toBeGreaterThan(0.1);
+
+    manager.keyboard.reposition();
+    manager.update(movedPosition, movedQuaternion, 0.016, true, 70, 1, 0.08);
+    const lapLocal = manager.keyboard.group.position.clone().sub(movedPosition).applyQuaternion(movedQuaternion.clone().invert());
+    expect(lapLocal.y).toBeLessThan(0);
+    expect(lapLocal.z).toBeLessThan(0);
     manager.close(false);
     await expect(secondResult).resolves.toBeNull();
   });
@@ -400,32 +407,26 @@ describe('UniversalKeyboardManager sessions', () => {
     const firstPosition = new Vector3(0, 1.6, 0);
     const firstQuaternion = new Quaternion();
     manager.update(firstPosition, firstQuaternion, 0.016, true);
+    manager.update(firstPosition, firstQuaternion, 0.016, true);
 
-    expect(manager.keyboard.positioning).toBe('world');
+    expect(manager.keyboard.positioning).toBe('head');
     const modeUv = manager.keyboard.keyCenter('mode');
     if (!modeUv) throw new Error('Missing positioning mode action');
     expect(manager.keyboard.promptTarget(modeUv.u, modeUv.v)?.key).toBe('mode');
     manager.keyboard.promptTarget(modeUv.u, modeUv.v)?.action();
-    expect(manager.keyboard.positioning).toBe('head');
+    expect(manager.keyboard.positioning).toBe('individual');
+    // Individual keeps the keyboard's own pose inside the viewer's frame from then on.
+    manager.update(firstPosition, firstQuaternion, 0.016, true);
     const headLocalPosition = manager.keyboard.group.position.clone().sub(firstPosition);
     const headLocalQuaternion = firstQuaternion.clone().invert().multiply(manager.keyboard.group.quaternion);
     const secondPosition = new Vector3(2, 2, -3);
     const secondQuaternion = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math.PI / 2);
     manager.update(secondPosition, secondQuaternion, 0.016, true);
-    const expectedHeadPosition = headLocalPosition.clone().applyQuaternion(secondQuaternion).add(secondPosition);
-    expect(manager.keyboard.group.position.distanceTo(expectedHeadPosition)).toBeLessThan(0.000001);
+    const expectedIndividualPosition = headLocalPosition.clone().applyQuaternion(secondQuaternion).add(secondPosition);
+    expect(manager.keyboard.group.position.distanceTo(expectedIndividualPosition)).toBeLessThan(0.000001);
     expect(manager.keyboard.group.quaternion.angleTo(secondQuaternion.clone().multiply(headLocalQuaternion))).toBeLessThan(0.000001);
 
-    press(manager, 'mode');
-    expect(manager.keyboard.positioning).toBe('individual');
-    const fixedPosition = manager.keyboard.group.position.clone();
-    const individualQuaternion = secondQuaternion.clone().invert().multiply(manager.keyboard.group.quaternion);
-    const thirdPosition = new Vector3(-2, 1.8, -4);
-    const thirdQuaternion = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), 0.4);
-    manager.update(thirdPosition, thirdQuaternion, 0.016, true);
-    expect(manager.keyboard.group.position.distanceTo(fixedPosition)).toBeLessThan(0.000001);
-    expect(manager.keyboard.group.quaternion.angleTo(thirdQuaternion.clone().multiply(individualQuaternion))).toBeLessThan(0.000001);
-
+    // World keeps the pose it has and ignores the head entirely.
     press(manager, 'mode');
     expect(manager.keyboard.positioning).toBe('world');
     const worldPosition = manager.keyboard.group.position.clone();
@@ -433,6 +434,23 @@ describe('UniversalKeyboardManager sessions', () => {
     manager.update(new Vector3(4, 3, -2), secondQuaternion, 0.016, true);
     expect(manager.keyboard.group.position.distanceTo(worldPosition)).toBeLessThan(0.000001);
     expect(manager.keyboard.group.quaternion.angleTo(worldQuaternion)).toBeLessThan(0.000001);
+
+    // Individual rides in the viewer's frame but keeps its own pose inside it.
+    press(manager, 'mode');
+    expect(manager.keyboard.positioning).toBe('head');
+    manager.update(new Vector3(4, 3, -2), secondQuaternion, 0.016, true);
+    manager.keyboard.setPositioning('individual');
+    manager.update(new Vector3(4, 3, -2), secondQuaternion, 0.016, true);
+    const individualOffset = manager.keyboard.group.position.clone().sub(new Vector3(4, 3, -2));
+    const individualQuaternion = secondQuaternion.clone().invert().multiply(manager.keyboard.group.quaternion);
+    manager.update(new Vector3(4, 3, -2), secondQuaternion, 0.016, true);
+    const thirdPosition = new Vector3(-2, 1.8, -4);
+    const thirdQuaternion = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), 0.4);
+    manager.update(thirdPosition, thirdQuaternion, 0.016, true);
+    const expectedIndividual = individualOffset.clone().applyQuaternion(thirdQuaternion).add(thirdPosition);
+    expect(manager.keyboard.group.position.distanceTo(expectedIndividual)).toBeLessThan(0.000001);
+    expect(manager.keyboard.group.quaternion.angleTo(thirdQuaternion.clone().multiply(individualQuaternion))).toBeLessThan(0.000001);
+
     manager.close(false);
     await expect(result).resolves.toBeNull();
   });
@@ -854,7 +872,9 @@ describe('curved geometry, UV hit testing, and glass press feedback', () => {
     manager.open({ title: 'Fit', value: '', submitLabel: 'Done' });
     const scales: number[] = [];
     for (const [fov, aspect, distortion] of [[50, 0.5, 0.3], [70, 1.016, 0.08], [100, 1.6, 0.08], [70, 1.016, 0.441], [70, 1.016, 0.6]]) {
-      manager.keyboard.reposition();
+      // A viewport change fits the keyboard again instead of reusing the old lap placement.
+      manager.keyboard.placeInView();
+      manager.update(new Vector3(), new Quaternion(), 0.016, true, fov, aspect, distortion);
       const camera = new PerspectiveCamera(fov, aspect, 0.05, 10);
       manager.update(new Vector3(), new Quaternion(), 0.016, true, fov, aspect, distortion);
       camera.updateMatrixWorld(true);
@@ -883,20 +903,53 @@ describe('curved geometry, UV hit testing, and glass press feedback', () => {
     manager.close(false);
   });
 
-  it('anchors the keyboard in world space when it opens instead of following the head', () => {
+  it('follows the viewer frame in head mode, like a keyboard floating in front of you', async () => {
     const { manager } = setupManager();
-    manager.open({ title: 'Anchored', value: '', submitLabel: 'Done' });
+    const result = manager.open({ title: 'Anchored', value: '', submitLabel: 'Done' });
     manager.update(new Vector3(0, 1.6, 0), new Quaternion(), 0.016, true);
     const position = manager.keyboard.group.position.clone();
     const quaternion = manager.keyboard.group.quaternion.clone();
+    expect(manager.keyboard.isPlaced).toBe(true);
     const moved = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math.PI / 2);
     manager.update(new Vector3(4, 2, -3), moved, 0.016, true, 100, 0.5, 0.3);
-    expect(manager.keyboard.group.position.equals(position)).toBe(true);
-    expect(manager.keyboard.group.quaternion.equals(quaternion)).toBe(true);
-    manager.keyboard.reposition();
-    manager.update(new Vector3(4, 2, -3), moved, 0.016, true);
-    expect(manager.keyboard.group.position.distanceTo(new Vector3(4, 2, -3))).toBeGreaterThan(0.5);
+    // Head positioning keeps the keyboard at the same spot in the viewer's frame.
+    const local = manager.keyboard.group.position.clone().sub(new Vector3(4, 2, -3)).applyQuaternion(moved.clone().invert());
+    const startLocal = position.clone().sub(new Vector3(0, 1.6, 0));
+    expect(local.distanceTo(startLocal)).toBeLessThan(0.001);
+    const localQuaternion = moved.clone().invert().multiply(manager.keyboard.group.quaternion);
+    const startQuaternion = quaternion.clone();
+    expect(localQuaternion.angleTo(startQuaternion)).toBeLessThan(0.001);
     manager.close(false);
+    await expect(result).resolves.toBeNull();
+  });
+
+  it('sits low and centred in the view, tilted back like a keyboard on the lap', async () => {
+    const { manager } = setupManager();
+    const result = manager.open({ title: 'Lap', value: '', submitLabel: 'Done' });
+    const eye = new Vector3(0, 1.6, 0);
+    const facing = new Quaternion();
+    manager.update(eye, facing, 0.016, false, 70, 2.1);
+
+    const local = manager.keyboard.group.position.clone().sub(eye);
+    // In front of the viewer, centred horizontally, and low: the keys end up well below the
+    // horizon even though the curved board itself rises towards the viewer.
+    expect(local.z).toBeLessThan(-0.5);
+    expect(local.y).toBeLessThan(0);
+    expect(Math.abs(local.x)).toBeLessThan(0.05);
+
+    // The keyboard itself stays below the horizon: its centre and its top edge both sit in the
+    // lower half of the view, unlike the old placement that floated up at eye level.
+    const ndcOf = (local: Vector3): number => {
+      const world = manager.keyboard.group.localToWorld(local).sub(eye);
+      return world.y / (Math.tan(70 * Math.PI / 360) * -world.z);
+    };
+    const center = ndcOf(new Vector3(0, 0, 0));
+    const topEdge = ndcOf(new Vector3(0, manager.keyboard.metrics.height * 0.5, 0));
+    expect(center).toBeLessThan(0);
+    expect(topEdge).toBeLessThan(0.5);
+    expect(center).toBeGreaterThan(-0.95);
+    manager.close(false);
+    await expect(result).resolves.toBeNull();
   });
 
   it('shows the current text beside pickable preview actions without a lower keyboard rim', async () => {

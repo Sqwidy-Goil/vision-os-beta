@@ -96,6 +96,14 @@ export const KEYBOARD_WIDTH = 3.4;
 export const CURVE_SEGMENTS_X = 48;
 export const CURVE_SEGMENTS_Y = 18;
 export const KEYBOARD_CURVE_DEPTH = 0.34;
+/** How far the keyboard is tilted back towards the viewer, in radians (about 9°). */
+export const LAP_TILT_RADIANS = -0.16;
+/**
+ * Where the bottom edge of the keyboard sits in the view, as a fraction of half the visible
+ * height. 0.86 leaves it just above the bottom edge; 0.62 lifts it to the lower middle of the
+ * view, where a lap keyboard belongs.
+ */
+export const KEYBOARD_BOTTOM_FRACTION = 0.62;
 export const KEYBOARD_PROMPT_WIDTH = KEYBOARD_WIDTH;
 export const KEYBOARD_PROMPT_HEIGHT = 0.28;
 const KEY_HEIGHT = 1;
@@ -282,7 +290,7 @@ export class SpatialKeyboard {
   private readonly visuals = new Map<string, KeyVisual>();
   private regions: KeyRegion[] = [];
   private rows: KeyboardRow[] = [];
-  private metrics = { unit: 0.2, width: KEYBOARD_WIDTH, height: 1.1 };
+  private keyboardMetrics = { unit: 0.2, width: KEYBOARD_WIDTH, height: 1.1 };
   private layoutId: KeyboardLayout;
   private page: KeyboardPage = 'letters';
   private prompt: SpatialKeyboardPrompt | null = null;
@@ -294,13 +302,22 @@ export class SpatialKeyboard {
   private elapsed = 0;
   private destroyed = false;
   private worldAnchored = false;
-  private positioningMode: WindowMode = 'world';
+  /**
+   * How the keyboard holds its place. `world` is the Quest-style comfort position: it stays
+   * where it appeared in the room, low and centred, and does not fly around with the head.
+   * `head` carries it with the view; `individual` only keeps it square to the viewer.
+   */
+  private positioningMode: WindowMode = 'head';
   private hasCameraPose = false;
   private readonly lastCameraPosition = new Vector3();
   private readonly lastCameraQuaternion = new Quaternion();
   private readonly headPosition = new Vector3();
   private readonly headQuaternion = new Quaternion();
   private readonly individualQuaternion = new Quaternion();
+  private readonly individualPosition = new Vector3();
+  /** The lap placement, kept so a reposition can land back in the same comfortable spot. */
+  private readonly lapOffset = new Vector3();
+  private readonly lapTiltQuaternion = new Quaternion();
   private promptDirty = true;
   private promptFeedbackKey: string | null = null;
   private promptFeedbackUntil = 0;
@@ -396,6 +413,11 @@ export class SpatialKeyboard {
     this.promptDirty = true;
   }
 
+  /** Width and height of the key surface in the keyboard's own units, before scaling. */
+  get metrics(): { readonly unit: number; readonly width: number; readonly height: number } {
+    return this.keyboardMetrics;
+  }
+
   get positioning(): WindowMode {
     return this.positioningMode;
   }
@@ -403,13 +425,10 @@ export class SpatialKeyboard {
   setPositioning(mode: WindowMode): void {
     if (this.destroyed || mode === this.positioningMode) return;
     this.positioningMode = mode;
-    if (!this.hasCameraPose) {
-      this.worldAnchored = false;
-    } else if (mode === 'head') {
-      this.captureHeadPose();
-    } else if (mode === 'individual') {
-      this.captureIndividualPose();
-    }
+    // Follow modes pick up from wherever the keyboard is now; World keeps the pose it has.
+    if (!this.hasCameraPose) this.worldAnchored = false;
+    if (mode === 'head') this.captureHeadPose();
+    else if (mode === 'individual' && !this.worldAnchored) this.captureIndividualPose();
     this.promptDirty = true;
   }
 
@@ -420,10 +439,34 @@ export class SpatialKeyboard {
     return this.positioningMode;
   }
 
+  /** Brings the keyboard back to the comfortable lap position in front of the viewer. */
   reposition(): void {
-    this.setPositioning('world');
-    this.worldAnchored = false;
+    this.positioningMode = 'head';
+    if (!this.hasCameraPose || this.lapOffset.lengthSq() === 0) {
+      this.worldAnchored = false;
+    } else {
+      this.group.position.copy(this.lapOffset).applyQuaternion(this.lastCameraQuaternion).add(this.lastCameraPosition);
+      this.group.quaternion.copy(this.lastCameraQuaternion).multiply(this.lapTiltQuaternion);
+      this.worldAnchored = true;
+      this.captureHeadPose();
+    }
     this.promptDirty = true;
+  }
+
+  /**
+   * True once the keyboard has been placed in the view for the current opening, which is what
+   * lets it stay put in the room while the user looks around.
+   */
+  get isPlaced(): boolean {
+    return this.worldAnchored;
+  }
+
+  /**
+   * Called when the keyboard appears. It drops into place once per opening, so it never
+   * jumps to the middle of the view while the user is typing in the room.
+   */
+  placeInView(): void {
+    this.worldAnchored = false;
   }
 
   toggleShift(): void {
@@ -513,7 +556,7 @@ export class SpatialKeyboard {
         0.006,
       ));
     }
-    return this.group.localToWorld(surfacePointAtUV(center.u, center.v, this.metrics.width, this.metrics.height));
+    return this.group.localToWorld(surfacePointAtUV(center.u, center.v, this.keyboardMetrics.width, this.keyboardMetrics.height));
   }
 
   hover(u: number, v: number): void {
@@ -568,31 +611,32 @@ export class SpatialKeyboard {
       const halfHeight = Math.tan(fov * Math.PI / 360) * distance;
       const tangent = halfHeight / distance;
       const lensDistortion = Math.max(0, Number.isFinite(distortion) ? distortion : 0);
-      const lapTilt = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), -0.16);
+      // Tilted back towards the viewer and sunk low, like a keyboard resting on a lap.
+      const lapTilt = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), LAP_TILT_RADIANS);
       const fit = Math.min(
-        halfHeight * 2 * eyeAspect * 0.9 / this.metrics.width,
-        halfHeight * 2 * 0.72 / this.metrics.height,
+        halfHeight * 2 * eyeAspect * 0.9 / this.keyboardMetrics.width,
+        halfHeight * 2 * 0.72 / this.keyboardMetrics.height,
         0.5,
       );
       let keyboardScale = fit;
-      let bottom = -halfHeight * 0.86;
-      let centerY = bottom + this.metrics.height * keyboardScale * 0.5;
+      let bottom = -halfHeight * KEYBOARD_BOTTOM_FRACTION;
+      let centerY = bottom + this.keyboardMetrics.height * keyboardScale * 0.5;
 
       for (let iteration = 0; iteration < 12; iteration += 1) {
-        centerY = bottom + this.metrics.height * keyboardScale * 0.5;
+        centerY = bottom + this.keyboardMetrics.height * keyboardScale * 0.5;
         let minY = Infinity;
         let maxY = -Infinity;
         let maxX = 0;
-        for (const x of [-this.metrics.width * 0.5, this.metrics.width * 0.5]) {
-          for (const y of [-this.metrics.height * 0.5, this.metrics.height * 0.5 + 0.395]) {
-            const ny = Math.max(-1, Math.min(1, y / (this.metrics.height * 0.5)));
-            const nx = Math.max(-1, Math.min(1, x / (this.metrics.width * 0.5)));
+        for (const x of [-this.keyboardMetrics.width * 0.5, this.keyboardMetrics.width * 0.5]) {
+          for (const y of [-this.keyboardMetrics.height * 0.5, this.keyboardMetrics.height * 0.5 + 0.395]) {
+            const ny = Math.max(-1, Math.min(1, y / (this.keyboardMetrics.height * 0.5)));
+            const nx = Math.max(-1, Math.min(1, x / (this.keyboardMetrics.width * 0.5)));
             const localX = x * keyboardScale;
-            const localY = (y - this.metrics.height * 0.045 * ny * ny) * keyboardScale;
+            const localY = (y - this.keyboardMetrics.height * 0.045 * ny * ny) * keyboardScale;
             const localZ = (KEYBOARD_CURVE_DEPTH * (1 - Math.sqrt(Math.max(0.08, 1 - nx * nx)))
-              + this.metrics.height * 0.025 * ny * ny) * keyboardScale;
-            const rotatedY = localY * Math.cos(-0.16) - localZ * Math.sin(-0.16) + centerY;
-            const rotatedZ = localY * Math.sin(-0.16) + localZ * Math.cos(-0.16);
+              + this.keyboardMetrics.height * 0.025 * ny * ny) * keyboardScale;
+            const rotatedY = localY * Math.cos(LAP_TILT_RADIANS) - localZ * Math.sin(LAP_TILT_RADIANS) + centerY;
+            const rotatedZ = localY * Math.sin(LAP_TILT_RADIANS) + localZ * Math.cos(LAP_TILT_RADIANS);
             const depth = distance - rotatedZ;
             const ndcX = localX / (depth * tangent * eyeAspect);
             const ndcY = rotatedY / (depth * tangent);
@@ -614,6 +658,8 @@ export class SpatialKeyboard {
       this.group.position.copy(position);
       this.group.quaternion.copy(cameraQuaternion).multiply(lapTilt);
       this.group.scale.setScalar(keyboardScale);
+      this.lapOffset.copy(position).sub(cameraPosition);
+      this.lapTiltQuaternion.copy(lapTilt);
       this.group.updateMatrixWorld(true);
       this.worldAnchored = true;
       if (this.positioningMode === 'head') this.captureHeadPose();
@@ -625,6 +671,7 @@ export class SpatialKeyboard {
         this.group.quaternion.copy(cameraQuaternion).multiply(this.headQuaternion);
         this.group.updateMatrixWorld(true);
       } else if (this.positioningMode === 'individual') {
+        this.group.position.copy(this.individualPosition).applyQuaternion(cameraQuaternion).add(cameraPosition);
         this.group.quaternion.copy(cameraQuaternion).multiply(this.individualQuaternion);
         this.group.updateMatrixWorld(true);
       }
@@ -730,6 +777,7 @@ export class SpatialKeyboard {
 
   private captureIndividualPose(): void {
     this.individualQuaternion.copy(this.lastCameraQuaternion).invert().multiply(this.group.quaternion).normalize();
+    this.individualPosition.copy(this.group.position).sub(this.lastCameraPosition).applyQuaternion(this.lastCameraQuaternion.clone().invert());
   }
 
   private rebuild(): void {
@@ -745,14 +793,15 @@ export class SpatialKeyboard {
     this.visuals.clear();
     this.regions = [];
     this.rows = getKeyboardRows(this.layoutId, this.page);
-    this.metrics = layoutMetrics(this.rows);
+    this.keyboardMetrics = layoutMetrics(this.rows);
     this.surface.geometry.dispose();
-    this.surface.geometry = createCurvedSurfaceGeometry(this.metrics.width, this.metrics.height);
+    this.surface.geometry = createCurvedSurfaceGeometry(this.keyboardMetrics.width, this.keyboardMetrics.height);
     this.layoutRegions();
     for (const region of this.regions) this.createKeyVisual(region);
     this.positionPrompt();
     this.promptDirty = true;
-    this.update(0);
+    // Rebuilding the layout must not move the keyboard: placement happens in update() when a
+    // camera pose is supplied, never from a layout refresh.
   }
 
   private layoutRegions(): void {
@@ -781,9 +830,9 @@ export class SpatialKeyboard {
     const resolved = resolveKeyboardKey(key, this.modifiers);
     const width = region.u1 - region.u0;
     const height = region.v1 - region.v0;
-    const x = ((region.u0 + region.u1) * 0.5 - 0.5) * this.metrics.width;
-    const y = ((region.v0 + region.v1) * 0.5 - 0.5) * this.metrics.height;
-    const frame = curvedSurfaceFrame(x, y, this.metrics.width, this.metrics.height);
+    const x = ((region.u0 + region.u1) * 0.5 - 0.5) * this.keyboardMetrics.width;
+    const y = ((region.v0 + region.v1) * 0.5 - 0.5) * this.keyboardMetrics.height;
+    const frame = curvedSurfaceFrame(x, y, this.keyboardMetrics.width, this.keyboardMetrics.height);
     const group = new Group();
     group.name = `Key ${key.id}`;
     group.position.copy(frame.position).addScaledVector(frame.normal, FLOATING_HEIGHT);
@@ -808,7 +857,7 @@ export class SpatialKeyboard {
       depthWrite: false,
     });
     const body = new Mesh(this.keyGeometry, bodyMaterial);
-    body.scale.set(width * this.metrics.width, height * this.metrics.height, 0.052);
+    body.scale.set(width * this.keyboardMetrics.width, height * this.keyboardMetrics.height, 0.052);
     body.renderOrder = 210;
 
     const rimMaterial = new MeshBasicMaterial({
@@ -819,7 +868,7 @@ export class SpatialKeyboard {
       toneMapped: false,
     });
     const rim = new Mesh(this.keyGeometry, rimMaterial);
-    rim.scale.set(width * this.metrics.width + 0.012, height * this.metrics.height + 0.012, 0.02);
+    rim.scale.set(width * this.keyboardMetrics.width + 0.012, height * this.keyboardMetrics.height + 0.012, 0.02);
     rim.position.z = -0.018;
     rim.renderOrder = 200;
 
@@ -832,8 +881,8 @@ export class SpatialKeyboard {
       side: DoubleSide,
     });
     const reflection = new Mesh(this.reflectionGeometry, reflectionMaterial);
-    reflection.scale.set(width * this.metrics.width * 0.78, height * this.metrics.height * 0.34, 1);
-    reflection.position.set(0, height * this.metrics.height * 0.2, 0.03);
+    reflection.scale.set(width * this.keyboardMetrics.width * 0.78, height * this.keyboardMetrics.height * 0.34, 1);
+    reflection.position.set(0, height * this.keyboardMetrics.height * 0.2, 0.03);
     reflection.renderOrder = 220;
 
     const labelTexture = createLabelTexture(key, resolved);
@@ -846,7 +895,7 @@ export class SpatialKeyboard {
         toneMapped: false,
         side: DoubleSide,
       }));
-      label.scale.set(width * this.metrics.width * 0.84, height * this.metrics.height * 0.72, 1);
+      label.scale.set(width * this.keyboardMetrics.width * 0.84, height * this.keyboardMetrics.height * 0.72, 1);
       label.position.z = 0.034;
       label.renderOrder = 230;
       group.add(label);
@@ -929,12 +978,12 @@ export class SpatialKeyboard {
   private raycastUV(u: number, v: number): Vector2 | null {
     if (!Number.isFinite(u) || !Number.isFinite(v) || u < 0 || u > 1 || v < 0 || v > 1) return null;
     this.group.updateMatrixWorld(true);
-    const origin = this.group.localToWorld(surfacePointAtUV(u, v, this.metrics.width, this.metrics.height));
+    const origin = this.group.localToWorld(surfacePointAtUV(u, v, this.keyboardMetrics.width, this.keyboardMetrics.height));
     const frame = curvedSurfaceFrame(
-      (u - 0.5) * this.metrics.width,
-      (v - 0.5) * this.metrics.height,
-      this.metrics.width,
-      this.metrics.height,
+      (u - 0.5) * this.keyboardMetrics.width,
+      (v - 0.5) * this.keyboardMetrics.height,
+      this.keyboardMetrics.width,
+      this.keyboardMetrics.height,
     );
     const normal = frame.normal.transformDirection(this.group.matrixWorld);
     origin.addScaledVector(normal, 0.5);
@@ -988,6 +1037,6 @@ export class SpatialKeyboard {
 
   private positionPrompt(): void {
     if (!this.promptMesh) return;
-    this.promptMesh.position.set(0, this.metrics.height * 0.5 + KEYBOARD_PROMPT_HEIGHT * 0.5 + 0.055, 0);
+    this.promptMesh.position.set(0, this.keyboardMetrics.height * 0.5 + KEYBOARD_PROMPT_HEIGHT * 0.5 + 0.055, 0);
   }
 }

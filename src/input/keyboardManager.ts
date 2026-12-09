@@ -167,6 +167,7 @@ export class UniversalKeyboardManager {
     this.keyboard.setLayout(this.layout);
     this.keyboard.setPage('letters');
     this.keyboard.resetModifiers();
+    this.keyboard.placeInView();
 
     return new Promise<string | null>((resolve) => {
       const target = new SessionTextTarget({
@@ -214,6 +215,7 @@ export class UniversalKeyboardManager {
     this.keyboard.setLayout(this.layout);
     this.keyboard.setPage('letters');
     this.keyboard.resetModifiers();
+    this.keyboard.placeInView();
     this.refreshContext();
     this.keyboard.group.visible = true;
   }
