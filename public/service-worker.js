@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'vision-os-beta-';
-const CACHE_NAME = `${CACHE_PREFIX}v19`;
+const CACHE_NAME = `${CACHE_PREFIX}v20`;
 const WASM_VARIANTS = ['vision_wasm_internal', 'vision_wasm_module_internal', 'vision_wasm_nosimd_internal'];
 const APP_SHELL = ['./', './index.html', './manifest.webmanifest', './icons/vision.svg', './icons/vision-180.png', './icons/vision-192.png', './icons/vision-512.png', './models/hand-cc0.glb', './models/hand_landmarker.task', ...WASM_VARIANTS.flatMap((variant) => [`./mediapipe/wasm/${variant}.js`, `./mediapipe/wasm/${variant}.wasm`]), './environments/venice-360.jpg', './environments/loft-360.jpg', './offline.html'];
 // Media are fetched on first use and cached then: a missing or interrupted download must never

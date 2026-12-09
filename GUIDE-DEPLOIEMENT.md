@@ -25,10 +25,10 @@ git push origin gh-pages --force
 ```
 Puis **Settings → Pages → source : branche `gh-pages`, dossier `/`**.
 
-> Le service worker est en cache **v19** : à chaque publication, ce numéro doit augmenter
+> Le service worker est en cache **v20** : à chaque publication, ce numéro doit augmenter
 > (`public/service-worker.js`) sinon les iPhones gardent l'ancienne version.
 >
-> Depuis v19, le shell hors ligne s'installe **fichier par fichier** : un morceau manquant
+> Depuis v19 (et v20), le shell hors ligne s'installe **fichier par fichier** : un morceau manquant
 > (musique, image de panorama) ne fait plus échouer l'installation entière, ce qui laissait
 > auparavant l'iPhone sans aucune version hors ligne.
 >

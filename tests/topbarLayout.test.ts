@@ -49,7 +49,7 @@ describe('top bar', () => {
     expect(rule).toContain('position: fixed');
     expect(rule).toContain('right: calc(16px + var(--safe-right))');
     expect(rule).toContain('width: min(250px, calc(100vw - 32px))');
-    expect(rule).toContain('max-height: calc(100dvh - 90px - var(--safe-top))');
+    expect(rule).toContain('max-height: calc(100dvh - 90px - var(--safe-top) - var(--safe-bottom))');
   });
 
   it('caps the bar at the viewport width so the last button cannot run off', () => {
